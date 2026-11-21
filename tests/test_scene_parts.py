@@ -8,6 +8,7 @@ from pvp.model.partitions import Partitions, UNASSIGNED
 from pvp.visualization.vtk.ClipPlane import ClipPlane
 from pvp.visualization.vtk.FaceSelectionActor import FaceSelectionActor
 from pvp.visualization.vtk.PartitionView import PartitionView
+from pvp.visualization.qtquick.render_queue import RenderQueue
 
 
 @pytest.fixture
@@ -72,25 +73,43 @@ def test_view_follows_the_model(parts, unit_cube):
     bp.assign_faces([0, 1], a)
     actor = FaceSelectionActor()
     actor.setPolyData(_triangle_polydata(P, F), np.zeros(n, dtype=np.int32))
-    renders, hover = [], []
-    view = PartitionView(bp, request_render=lambda: renders.append(1), set_hover_enabled=hover.append)
+    frames, hover = [], []
+    queue = RenderQueue()
+    queue.set_frame_requester(lambda: frames.append(1))
+    view = PartitionView(bp, queue, set_hover_enabled=hover.append)
     view.attach(actor)                             # takes over the existing assignments
+    assert frames and queue.has_pending() and not hover   # posted, runs on the render thread
+    queue.run_pending()
     actor_ids = lambda: vtk_to_numpy(actor.full_polydata.GetCellData().GetArray("PartitionIds"))
     assert list(actor_ids()[:3]) == [a, a, UNASSIGNED]
     assert actor.lut.GetTableValue(a)[:3] == pytest.approx(bp.all()[0].color, abs=1 / 255)
 
     bp.assign_faces([2], a)
-    assert actor_ids()[2] == a and renders
+    assert actor_ids()[2] != a                     # not before the next frame
+    queue.run_pending()
+    assert actor_ids()[2] == a
     bp.set_current(a)
-    assert hover[-1] is True
     view.preview_faces([5, 6])
-    assert actor.preview_actor.GetVisibility()
+    queue.run_pending()
+    assert hover[-1] is True and actor.preview_actor.GetVisibility()
     bp.delete(a)                                   # current gone: no hover, no preview
+    queue.run_pending()
     assert hover[-1] is False and not actor.preview_actor.GetVisibility()
     assert not np.any(actor_ids())
     view.detach()
     bp.assign_faces([3], bp.add("wall"))           # detached: actor untouched
-    assert not np.any(actor_ids())
+    queue.run_pending()
+    assert not np.any(actor_ids()) and not queue.has_pending()
+
+
+def test_render_queue_order_and_errors():
+    queue, ran = RenderQueue(), []
+    queue.post(lambda: ran.append(1))
+    queue.post(lambda: 1 / 0)                      # printed, the rest still runs
+    queue.post(lambda: (queue.post(lambda: ran.append(3)), ran.append(2)))   # nested: runs inline
+    assert ran == []
+    queue.run_pending()
+    assert ran == [1, 3, 2] and not queue.has_pending()
 
 
 def test_undo_redo_assignments(parts):

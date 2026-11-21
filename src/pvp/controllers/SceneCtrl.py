@@ -11,7 +11,7 @@ from pvp.visualization.vtk.FaceSelectionActor import FaceSelectionActor
 from pvp.visualization.vtk.PartitionView import PartitionView
 from pvp.model.partitions import Partitions
 from pvp.visualization.vtk.ClipPlane import ClipPlane
-from pvp.visualization.vtk.scene_lock import scene_locked
+from pvp.visualization.qtquick.render_queue import RenderQueue, on_render_thread
 
 
 def _triangle_polydata(vertices, triangles) -> vtk.vtkPolyData:
@@ -33,6 +33,10 @@ class SceneCtrl(QObject):
 
     The boundary partitions are shown through `self.__partition_view`, the
     clip plane and its widget live in `self.__clip`.
+
+    Public methods are called on the GUI thread but run on the render thread
+    (@on_render_thread, see render_queue.py); everything VTK in here belongs
+    to the render thread.
     """
 
     def __init__(self, partitions: Partitions):
@@ -48,24 +52,21 @@ class SceneCtrl(QObject):
         self.__wireframe = False
         self.__show_volume = False     # Meshing tab: the tet mesh instead of the input surface
         self.__partitions = partitions
+        self._render_queue = RenderQueue()
         self.__volume_face_map = None  # input triangle per volume boundary triangle
         self.__unmeshed_faces = np.zeros(0, dtype=np.int64)   # drawn translucent, not meshed
         partitions.subscribe(self.__on_partitions_changed)
         self.__partition_view = PartitionView(
-            partitions,
-            request_render=self.__render,
+            partitions, self._render_queue,
             set_hover_enabled=self.__set_hover_enabled,
         )
 
-    @scene_locked
     def set_vtk_item(self, vtkitem):
+        """GUI thread. Commands posted before this run with the first frame."""
         self.__vtkitem = vtkitem
         self.__clip.attach(vtkitem)
-        self.__vtkitem.rendererInitialized.connect(self.__prepare_rendering)
-
-    def __render(self):
-        if self.__vtkitem is not None:
-            self.__vtkitem.update()
+        vtkitem.set_render_queue(self._render_queue)
+        self._render_queue.set_frame_requester(vtkitem.update)
 
     def __set_hover_enabled(self, enabled: bool):
         if self.__vtkitem is not None:
@@ -103,16 +104,13 @@ class SceneCtrl(QObject):
         if self.__clip.enabled:
             mapper.AddClippingPlane(self.__clip.plane)
         self.__renderer().AddActor(actor)
-        self.__render()
 
-    @scene_locked
+    @on_render_thread
     def clear_result_actor(self):
         if self.__result_actor is not None:
             self.__renderer().RemoveActor(self.__result_actor)
             self.__result_actor = None
-            self.__render()
 
-    @scene_locked
     def __prepare_rendering(self):
         if self.__vtkitem and self.__vtkitem.renderer and self.__polydata:
             self.__remove_all_actors()
@@ -137,21 +135,20 @@ class SceneCtrl(QObject):
             self.__vtkitem.setSelectableActor(self.__actor)
             self.__apply_unmeshed()
             self.__apply_visibility()
-            self.__render()
 
-    @scene_locked
+    @on_render_thread
     def add_surface_geometry(self, vertices, triangles):
         self.__polydata = _triangle_polydata(vertices, triangles)
         self.__prepare_rendering()
         return self.__polydata
 
-    @scene_locked
+    @on_render_thread
     def add_volume_geometry(self, vertices, triangles):
         self.__add_role_actor("volume", _triangle_polydata(vertices, triangles),
                               color=(0.4, 0.6, 1.0), opacity=0.25, wireframe=True)
         self.__apply_visibility()
 
-    @scene_locked
+    @on_render_thread
     def add_volume_unstructured_mesh(self, vertices, tetrahedra):
         pts = vtk.vtkPoints()
         pts.SetData(numpy_to_vtk(np.array(vertices, dtype=np.float64), deep=True))
@@ -191,9 +188,8 @@ class SceneCtrl(QObject):
         self.__role_actors["volume"] = actor
         self.__renderer().AddActor(actor)
         self.__apply_visibility()
-        self.__render()
 
-    @scene_locked
+    @on_render_thread
     def add_volume_surface(self, vertices, triangles, face_map):
         """Boundary of the tet mesh, colored with the partitions carried over
         from the input surface through face_map."""
@@ -212,7 +208,6 @@ class SceneCtrl(QObject):
             actor.mapper.AddClippingPlane(self.__clip.plane)
         self.__renderer().AddActor(actor)
         self.__apply_visibility()
-        self.__render()
 
     def __update_volume_surface_colors(self):
         actor = self.__role_actors.get("volume_surface")
@@ -223,23 +218,21 @@ class SceneCtrl(QObject):
             actor.set_partition_ids(ids[self.__volume_face_map])
         actor.set_partition_colors(self.__partitions.colors())
 
-    @scene_locked
+    @on_render_thread
     def __on_partitions_changed(self, _ids_changed: bool, _list_changed: bool):
         if "volume_surface" in self.__role_actors:
             self.__update_volume_surface_colors()
-            self.__render()
 
-    @scene_locked
+    @on_render_thread
     def add_background_geometry(self, mesh):
         self.__add_role_actor("background", _triangle_polydata(mesh.vertices, mesh.triangles), color=(0.2, 0.9, 0.3), opacity=0.4, wireframe=True)
 
-    @scene_locked
+    @on_render_thread
     def set_unmeshed_faces(self, face_ids):
         """Surface triangles of components that are not meshed: not drawn by
         the surface actor but as a translucent grey overlay instead."""
         self.__unmeshed_faces = np.asarray(face_ids, dtype=np.int64)
         self.__apply_unmeshed()
-        self.__render()
 
     def __apply_unmeshed(self):
         if self.__actor is None or self.__actor.full_polydata is None:
@@ -274,13 +267,12 @@ class SceneCtrl(QObject):
             self.__actor.preview_actor.SetVisibility(not show_volume)
 
     @Slot(bool)
-    @scene_locked
+    @on_render_thread
     def showVolume(self, show: bool):
         self.__show_volume = bool(show)
         self.__apply_visibility()
-        self.__render()
 
-    @scene_locked
+    @on_render_thread
     def reset_view_toggles(self):
         """Fresh file = fresh view: wireframe off, clipping off. QML recreates
         the rendering-controls Switches on every file load, so we have to
@@ -296,7 +288,7 @@ class SceneCtrl(QObject):
         self.__partition_view.clear_preview()
 
     @Slot(bool)
-    @scene_locked
+    @on_render_thread
     def toggleWireframe(self, toggle):
         self.__wireframe = bool(toggle)
         if self.__actor is None:
@@ -305,7 +297,6 @@ class SceneCtrl(QObject):
             self.__actor.enableEdges()
         else:
             self.__actor.disableEdges()
-        self.__render()
 
     # --- results ---------------------------------------------------------
 
@@ -323,9 +314,8 @@ class SceneCtrl(QObject):
             self.__clip.reposition()
             if self.__clip.enabled:
                 self.__clip.set_enabled(True)
-            self.__render()
 
-    @scene_locked
+    @on_render_thread
     def add_result_geometry(self, data):
         self.__polydata = _triangle_polydata(data.vertices, data.triangles)
         for name, values in data.fields.items():
@@ -334,24 +324,21 @@ class SceneCtrl(QObject):
             self.__polydata.GetPointData().AddArray(vtk_array)
         self.__prepare_result_rendering()
 
-    @scene_locked
+    @on_render_thread
     def select_function(self, name):
         if self.__result_actor is not None:
             self.__result_actor.select_function(name)
-            self.__render()
 
-    @scene_locked
+    @on_render_thread
     def set_animation_time(self, t):
         if self.__result_actor is not None:
             self.__result_actor.setAnimationTime(t)
             self.__result_actor.updateAnimation()
-            self.__render()
 
-    @scene_locked
+    @on_render_thread
     def apply_vector_field_on_position(self, should_apply, scale):
         if self.__result_actor is not None:
             self.__result_actor.apply_vector_field_on_position(should_apply, scale)
-            self.__render()
 
     # --- clipping --------------------------------------------------------
 
@@ -379,17 +366,15 @@ class SceneCtrl(QObject):
             self.__result_actor.GetMapper().RemoveAllClippingPlanes()
 
     @Slot(bool)
-    @scene_locked
+    @on_render_thread
     def setClippingEnabled(self, enabled: bool):
         self.__clip.set_enabled(enabled)
         if enabled:
             self.__apply_clip_planes()
         else:
             self.__remove_clip_planes()
-        self.__render()
 
     @Slot(str)
-    @scene_locked
+    @on_render_thread
     def setClipAxis(self, axis: str):
-        if self.__clip.set_axis(axis):
-            self.__render()
+        self.__clip.set_axis(axis)

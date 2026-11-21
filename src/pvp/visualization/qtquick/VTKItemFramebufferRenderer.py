@@ -9,8 +9,6 @@ from PySide6.QtGui import QCursor, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickFramebufferObject
 from PySide6.QtOpenGL import QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat
 
-from pvp.visualization.vtk.scene_lock import SCENE_LOCK
-
 GL_RGBA = 0x1908   # OpenGL enum; avoids depending on PyOpenGL for one constant
 
 # Try to import VTKMouseInteractorStyle, fall back to the standard style
@@ -102,14 +100,16 @@ class FbItemRenderer(QQuickFramebufferObject.Renderer):
                 self.rw.SetSize(w, h)
                 self.rwi.SetSize(w, h)
 
+        # Scene changes posted by the controllers (render_queue.py): the GUI
+        # thread is blocked during synchronize(), so they can't race with it.
+        queue = getattr(item, "render_queue", None)
+        if queue is not None:
+            queue.run_pending()
+
     def render(self):
         """Main render function"""
         if not self.vtkitem:
             return
-        with SCENE_LOCK:
-            self.__render_locked()
-
-    def __render_locked(self):
         # Initialize on first render
         if not self.isinit:
             self._initialize_vtk_context()

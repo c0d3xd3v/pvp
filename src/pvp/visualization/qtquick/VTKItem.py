@@ -148,6 +148,7 @@ class VTKItem(QQuickFramebufferObject):
         self.renderer = None
         self.interactor = None
         self.renderWindow = None
+        self.render_queue = None   # set by SceneCtrl; run in the renderer's synchronize()
 
         # Button events are queued, not overwritten: press/double-click/release can
         # all arrive before the render thread runs, and every one of them matters.
@@ -209,6 +210,9 @@ class VTKItem(QQuickFramebufferObject):
             self.update()
             self.mouse_interactor.set_pixel_ratio(self.window().devicePixelRatio())
             self.rendererInitialized.emit()
+
+    def set_render_queue(self, queue):
+        self.render_queue = queue
 
     def setSelectableActor(self, actor):
         self.mouse_interactor.setSelectableActor(actor)

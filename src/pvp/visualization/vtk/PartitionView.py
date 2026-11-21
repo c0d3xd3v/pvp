@@ -1,32 +1,34 @@
 from pvp.model.partitions import Partitions
-from pvp.visualization.vtk.scene_lock import scene_locked
+from pvp.visualization.qtquick.render_queue import RenderQueue, on_render_thread
 
 
 class PartitionView:
     """Shows a Partitions model on the surface's FaceSelectionActor: colors
     per triangle, and the hover preview tinted with the current partition's
-    color. Holds no state of its own besides the actor."""
+    color. Holds no state of its own besides the actor.
 
-    def __init__(self, partitions: Partitions, request_render=lambda: None,
+    Like SceneCtrl, its methods run on the render thread (posted to `queue`)."""
+
+    def __init__(self, partitions: Partitions, queue: RenderQueue,
                  set_hover_enabled=lambda _enabled: None):
         self.__model = partitions
         self.__actor = None
-        self.__request_render = request_render
+        self._render_queue = queue
         # hover preview only makes sense while a partition is current
         self.__set_hover_enabled = set_hover_enabled
         partitions.subscribe(self.__on_model_changed)
 
-    @scene_locked
+    @on_render_thread
     def attach(self, actor):
         self.__actor = actor
         self.__on_model_changed(True, True)
 
-    @scene_locked
+    @on_render_thread
     def detach(self):
         self.__actor = None
         self.__set_hover_enabled(False)
 
-    @scene_locked
+    @on_render_thread
     def __on_model_changed(self, ids_changed: bool, _list_changed: bool):
         current = self.__model.current_id()
         self.__set_hover_enabled(self.__actor is not None and current is not None)
@@ -40,23 +42,20 @@ class PartitionView:
             self.__actor.clear_preview()
         else:
             self.__actor.set_preview_color(self.__preview_color())
-        self.__request_render()
 
-    @scene_locked
+    @on_render_thread
     def preview_faces(self, face_ids):
         """Hover preview: highlight the region a click would paint."""
         if self.__actor is None or len(face_ids) == 0:
             self.clear_preview()
             return
         self.__actor.set_preview(face_ids, self.__preview_color())
-        self.__request_render()
 
-    @scene_locked
+    @on_render_thread
     def clear_preview(self):
         if self.__actor is None:
             return
         self.__actor.clear_preview()
-        self.__request_render()
 
     def __preview_color(self):
         color = self.__model.colors().get(self.__model.current_id())

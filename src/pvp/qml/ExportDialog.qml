@@ -2,14 +2,14 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import Pvp
 
 Item {
     id: root
 
-    property var summary: ({ boundaries: 0, unassigned: 0, tets: 0 })
+    readonly property var summary: PreProcCtrl.exportSummary
 
     function open() {
-        summary = PreProcCtrl.getExportSummary()
         exportDialog.open()
     }
 
@@ -20,7 +20,7 @@ Item {
         anchors.centerIn: Overlay.overlay
         width: Math.min(400, Overlay.overlay ? Overlay.overlay.width - 40 : 400)
 
-        property var formats: PreProcCtrl.getExportFormats()
+        readonly property var formats: PreProcCtrl.exportFormats
         property int formatIndex: 0
         readonly property var currentFormat: formats[formatIndex]
 
@@ -90,24 +90,9 @@ Item {
         defaultSuffix: exportDialog.currentFormat
                        ? exportDialog.currentFormat.ext.replace(".", "")
                        : ""
-        onAccepted: {
-            var fmt = exportDialog.currentFormat
-            var quadratic = quadraticBox.enabled && quadraticBox.checked
-            var err = PreProcCtrl.exportVolume(saveDialog.selectedFile.toString(),
-                                               fmt.key, quadratic)
-            if (err !== "") {
-                errorLabel.text = err
-                errorDialog.open()
-            }
-        }
-    }
-
-    Dialog {
-        id: errorDialog
-        title: "Export failed"
-        modal: true
-        anchors.centerIn: Overlay.overlay
-        standardButtons: Dialog.Ok
-        Label { id: errorLabel; wrapMode: Text.WordWrap }
+        // runs in the background; errors are shown by main.qml (Jobs.failed)
+        onAccepted: PreProcCtrl.exportVolume(saveDialog.selectedFile.toString(),
+                                             exportDialog.currentFormat.key,
+                                             quadraticBox.enabled && quadraticBox.checked)
     }
 }

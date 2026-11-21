@@ -1,6 +1,6 @@
 """The pre-processing project: the meshes, their boundary partitions and the
 settings that belong to them (what a .pvp file stores)."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import numpy as np
@@ -49,6 +49,20 @@ class Project:
             self.source_name, self.source_bytes = p.name, p.read_bytes()
             self.mesher_name, self.mesher_params = "", {}
         self.partitions.reset(len(surface.triangles))
+
+    def take_over(self, other: "Project"):
+        """Become `other`, a project built off the GUI thread (file loading).
+        This object and its Partitions stay, so whoever holds or listens to
+        them sees the new content; undo/redo starts empty."""
+        for f in fields(self):
+            if f.name != "partitions":
+                setattr(self, f.name, getattr(other, f.name))
+        theirs = other.partitions
+        ids = theirs.ids_per_cell()
+        if ids is None:
+            self.partitions.reset(None)
+        else:
+            self.partitions.restore(theirs.all(), ids, theirs.next_id(), theirs.current_id())
 
     def set_components(self, labels, meshed=None):
         """Component label per surface triangle; meshed: bool per component

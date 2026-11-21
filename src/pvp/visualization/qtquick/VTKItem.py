@@ -5,7 +5,7 @@ from collections import deque
 from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QPointF, Slot, QPoint, QCoreApplication, QObject
 from PySide6.QtGui import QSurfaceFormat, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickFramebufferObject
-from PySide6.QtQml import qmlRegisterType
+from PySide6.QtQml import QmlElement
 
 from pvp.visualization.vtk import vtklib as vtk
 from pvp.visualization.vtk.VTKMouseInteractorStyle import VTKMouseInteractorStyle
@@ -141,6 +141,11 @@ class _GizmoYFlipGuard:
         self._saved = None
 
 
+QML_IMPORT_NAME = "Pvp"          # read by @QmlElement; see MainCtrl.QML_MODULE
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
 class VTKItem(QQuickFramebufferObject):
     rendererInitialized = Signal()
     def __init__(self):
@@ -401,6 +406,5 @@ def defaultFormat(stereo_capable):
   return fmt
 
 QSurfaceFormat.setDefaultFormat(defaultFormat(False))
-qmlRegisterType(VTKItem, "QmlVtk", 1, 0, "VTKItem")
 QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
-import QmlVtk 1.0
+import Pvp
 
 ApplicationWindow {
     id: appWindow
@@ -88,13 +88,7 @@ ApplicationWindow {
         onDropped: function(drop) {
             console.log("Files dropped:", drop.urls[0]);
 
-            // Hand over to the Python backend
-            if (typeof MainCtrl !== "undefined") {
-                settingsPane.openFile(drop.urls[0])
-            } else {
-                console.warn("MainCtrl not available");
-            }
-
+            settingsPane.openFile(drop.urls[0])
             drop.acceptProposedAction();
         }
 
@@ -118,14 +112,58 @@ ApplicationWindow {
         anchors.margins: 12
     }
 
-    // Called last, once the window is complete
-    Component.onCompleted: {
-        // Notify the controller here
-        if (typeof MainCtrl !== "undefined") {
-            //MainCtrl.notify_qml_ready();
-        } else {
-            console.warn("MainCtrl not available yet");
+    // Loading / saving / exporting in the background: modal, so nothing the
+    // job reads can be edited meanwhile. Shown after a short delay to avoid
+    // flashing for small files. Deliberately no spinner: a 60 fps animation
+    // made the worker thread ~1.7x slower (measured loading a 320k-triangle
+    // STL); an elapsed-seconds counter costs one frame per second.
+    Popup {
+        id: busyPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        padding: 16
+        visible: busyDelay.shown
+        property int seconds: 0
+        Timer {
+            id: busyDelay
+            property bool shown: false
+            interval: 150
+            running: Jobs.busy
+            onTriggered: { busyPopup.seconds = 0; shown = true }
+        }
+        Timer {
+            interval: 1000
+            repeat: true
+            running: busyPopup.visible
+            onTriggered: busyPopup.seconds++
+        }
+        Connections {
+            target: Jobs
+            function onBusyChanged() { if (!Jobs.busy) busyDelay.shown = false }
+        }
+        Label {
+            text: Jobs.message + (busyPopup.seconds > 0 ? "   " + busyPopup.seconds + " s" : "")
         }
     }
 
+    Dialog {
+        id: errorDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(420, appWindow.width - 40)
+        modal: true
+        standardButtons: Dialog.Ok
+        Label { id: errorLabel; width: parent.width; wrapMode: Text.WordWrap }
+    }
+
+    Connections {
+        target: Jobs
+        function onFailed(title, message) {
+            errorDialog.title = title
+            errorLabel.text = message
+            errorDialog.open()
+        }
+    }
 }

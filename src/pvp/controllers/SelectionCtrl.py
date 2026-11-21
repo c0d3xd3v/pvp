@@ -1,5 +1,4 @@
-from PySide6.QtCore import Slot
-from PySide6.QtCore import QObject
+from PySide6.QtCore import Property, QObject, Signal
 
 from pvp.geometry.TriangleMeshGraph import TriangleMeshGraph
 from pvp.model.project import Project
@@ -9,6 +8,7 @@ class SelectionCtrl(QObject):
     """Turns clicks/hovers on surface cells into face regions: a left click
     paints the region into the current partition, a right click clears it,
     hovering previews it."""
+    normalAngleChanged = Signal()
 
     def __init__(self, project: Project, scene_ctrl):
         super().__init__()
@@ -25,24 +25,33 @@ class SelectionCtrl(QObject):
             self.__forget_hover()
             self.__scene_ctrl.clear_preview()
 
-    def load_geometry(self, vertices, triangles):
-        self.__graph = TriangleMeshGraph(vertices, triangles, self.__project.normal_angle)
+    def load_geometry(self, graph: TriangleMeshGraph):
+        """The region graph of a newly shown surface (built with the
+        project's normal angle, which a loaded project brings along)."""
+        self.__graph = graph
         self.__forget_hover()
+        self.normalAngleChanged.emit()
 
-    @Slot(float)
-    def set_normal_compare_angle(self, angle):
-        self.__project.normal_angle = float(angle)
+    def __get_normal_angle(self) -> float:
+        return self.__project.normal_angle
+
+    def __set_normal_angle(self, angle: float):
+        angle = float(angle)
+        if angle == self.__project.normal_angle:
+            return
+        self.__project.normal_angle = angle
         if self.__graph is not None:
-            self.__graph.set_normal_compare_angle(self.__project.normal_angle)
+            self.__graph.set_normal_compare_angle(angle)
         self.__forget_hover()   # the region under the cursor depends on the angle
+        self.normalAngleChanged.emit()
+
+    # Pick angle (degrees): a click selects faces connected across edges whose
+    # normals differ by less than this
+    normalAngle = Property(float, __get_normal_angle, __set_normal_angle, notify=normalAngleChanged)
 
     def __forget_hover(self):
         self.__hover_cell = -1
         self.__hover_label = -1
-
-    @Slot(result=float)
-    def getNormalCompareAngle(self) -> float:
-        return self.__project.normal_angle
 
     def __active(self) -> bool:
         return self.__picking_enabled and self.__graph is not None

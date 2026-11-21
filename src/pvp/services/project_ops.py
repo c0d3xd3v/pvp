@@ -1,6 +1,11 @@
 """Operations that replace or extend the project: opening files, taking over
 a mesher result, the .pvp project file. They only change the Project; the
-controllers show the result."""
+controllers show the result.
+
+Opening is split for background loading: read_*_project() builds a new,
+independent Project (worker thread), Project.take_over() swaps it in (GUI
+thread). Saving likewise: project_state() snapshots on the GUI thread,
+project_h5.save_project() writes it anywhere."""
 from pathlib import Path
 
 import numpy as np
@@ -15,14 +20,31 @@ from pvp.services.export import DEFAULT_GROUP
 
 
 def open_surface(project: Project, path: str, scale: float = 1.0):
-    """STL/OBJ as a new project; `scale` converts the file's unit to mm."""
-    project.start(Path(path).name, read_surface(path, scale), source_path=path)
+    project.take_over(read_surface_project(path, scale))
 
 
 def open_volume(project: Project, path: str):
+    project.take_over(read_volume_project(path))
+
+
+def open_project_file(project: Project, path: str):
+    """Replace the project with a .pvp file. Raises if it can't be read
+    (the project is unchanged then)."""
+    project.take_over(read_project_file(path))
+
+
+def read_surface_project(path: str, scale: float = 1.0) -> Project:
+    """STL/OBJ as a new project; `scale` converts the file's unit to mm."""
+    project = Project()
+    project.start(Path(path).name, read_surface(path, scale), source_path=path)
+    return project
+
+
+def read_volume_project(path: str) -> Project:
     """A .vol/.msh carries surface + volume (+ boundary names): its boundary
     is the input surface (same triangle order), partitions come from the
     named boundaries."""
+    project = Project()
     mesh = read_volume(path)
     project.start(Path(path).name, mesh.surface_only(), source_path=path)
     project.set_volume(mesh, np.arange(len(mesh.triangles)))
@@ -35,6 +57,7 @@ def open_volume(project: Project, path: str):
             continue
         pid = project.partitions.add(name, record=False)
         project.partitions.assign_faces(faces, pid, record=False)
+    return project
 
 
 def take_mesh_result(project: Project, vertices, triangles, tetrahedra, face_map=None,
@@ -71,8 +94,19 @@ def add_bounding_box(project: Project):
 
 def save_project_file(project: Project, path: str) -> str:
     """Write the project to a .pvp file; returns the path written."""
-    if not path.endswith(project_h5.EXTENSION):
-        path += project_h5.EXTENSION
+    path = project_file_path(path)
+    project_h5.save_project(path, project_state(project))
+    return path
+
+
+def project_file_path(path: str) -> str:
+    return path if path.endswith(project_h5.EXTENSION) else path + project_h5.EXTENSION
+
+
+def project_state(project: Project) -> project_h5.ProjectState:
+    """Everything a .pvp file stores, detached from the project: arrays the
+    project changes in place are copied, so it can be written while the
+    project is edited further."""
     surf, parts = project.surface, project.partitions
     ids = parts.ids_per_cell()
     state = project_h5.ProjectState(
@@ -80,7 +114,7 @@ def save_project_file(project: Project, path: str) -> str:
         surface_triangles=surf.triangles,
         partition_ids=ids if ids is not None else np.zeros(len(surf.triangles), dtype=np.int32),
         surface_components=project.surface_components,
-        meshed_components=project.meshed_components,
+        meshed_components=project.meshed_components.copy(),
         partitions=parts.all(),
         next_partition_id=parts.next_id(),
         current_partition=parts.current_id(),
@@ -97,13 +131,12 @@ def save_project_file(project: Project, path: str) -> str:
         state.volume_tetrahedra = project.volume.tetrahedra
         state.volume_surface_faces = project.volume_face_map
         state.volume_regions = project.volume_regions
-    project_h5.save_project(path, state)
-    return path
+    return state
 
 
-def open_project_file(project: Project, path: str):
-    """Replace the project with a .pvp file. Raises if it can't be read
-    (the project is unchanged then)."""
+def read_project_file(path: str) -> Project:
+    """A .pvp file as a new project. Raises if it can't be read."""
+    project = Project()
     state = project_h5.load_project(path)
     surface = Mesh(vertices=state.surface_vertices, triangles=state.surface_triangles)
     volume, face_map = None, state.volume_surface_faces
@@ -129,3 +162,4 @@ def open_project_file(project: Project, path: str):
     project.normal_angle = state.normal_angle
     project.partitions.restore(state.partitions, state.partition_ids,
                                state.next_partition_id, state.current_partition)
+    return project

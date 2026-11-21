@@ -120,6 +120,8 @@ def save_project(path: str, state: ProjectState):
 
 def load_project(path: str) -> ProjectState:
     import h5py
+    if not h5py.is_hdf5(path):     # h5py's own error is cryptic ("file signature not found")
+        raise ValueError(f"{path} is not a pvp project file")
     with h5py.File(path, "r") as f:
         if f.attrs.get("format") != FORMAT:
             raise ValueError(f"{path} is not a pvp project file")

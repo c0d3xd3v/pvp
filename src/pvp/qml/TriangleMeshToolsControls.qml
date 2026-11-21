@@ -4,23 +4,13 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 import "partitioning"
+import Pvp
 
 Item {
     id: meshToolsRoot
     Layout.fillWidth: true
     implicitHeight: toolsColumn.implicitHeight
 
-    property var meshRoles: PreProcCtrl.getMeshRoles()
-    property var inputSummary: PreProcCtrl.getInputSummary()
-
-    Connections {
-        target: PreProcCtrl
-        function onSessionChanged() {
-            meshRoles = PreProcCtrl.getMeshRoles()
-            inputSummary = PreProcCtrl.getInputSummary()
-        }
-        function onComponentsChanged() { inputSummary = PreProcCtrl.getInputSummary() }
-    }
 
     ColumnLayout {
         id: toolsColumn
@@ -58,7 +48,7 @@ Item {
                 columns: 2
                 columnSpacing: 12
                 rowSpacing: 6
-                property var info: meshToolsRoot.inputSummary
+                readonly property var info: PreProcCtrl.inputSummary
 
                 Label {
                     Layout.columnSpan: 2
@@ -122,7 +112,7 @@ Item {
                     visible: inputTab.info.loaded
                     Label {
                         Layout.fillWidth: true
-                        text: "Components (" + (inputTab.info.components || []).length + ")"
+                        text: "Components (" + PreProcCtrl.componentModel.count + ")"
                         opacity: 0.7
                     }
                     Button {
@@ -138,37 +128,42 @@ Item {
                 }
 
                 Repeater {
-                    model: inputTab.info.components || []
+                    model: PreProcCtrl.componentModel
                     delegate: RowLayout {
-                        required property var modelData
+                        id: componentRow
+                        required property int part
+                        required property int triangles
+                        required property bool closed
+                        required property int openEdges
+                        required property bool meshed
                         Layout.columnSpan: 2
                         Layout.fillWidth: true
                         spacing: 4
                         HoverHandler {
-                            onHoveredChanged: PreProcCtrl.previewComponent(hovered ? modelData.index : -1)
+                            onHoveredChanged: PreProcCtrl.previewComponent(hovered ? componentRow.part : -1)
                         }
                         CheckBox {
-                            checked: modelData.meshed
+                            checked: componentRow.meshed
                             padding: 0
-                            onToggled: PreProcCtrl.setComponentMeshed(modelData.index, checked)
+                            onToggled: PreProcCtrl.setComponentMeshed(componentRow.part, checked)
                         }
                         Label {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
-                            text: "Part " + (modelData.index + 1)
+                            text: "Part " + (componentRow.part + 1)
                         }
                         Label {
                             opacity: 0.7
-                            text: modelData.triangles.toLocaleString(Qt.locale(), "f", 0) + " tris"
+                            text: componentRow.triangles.toLocaleString(Qt.locale(), "f", 0) + " tris"
                         }
                         Label {
                             Layout.preferredWidth: 18
                             horizontalAlignment: Text.AlignRight
-                            text: modelData.closed ? "●" : "○"
-                            color: modelData.closed ? Material.color(Material.Green, Material.Shade300)
-                                                    : Material.color(Material.Orange, Material.Shade300)
-                            ToolTip.text: modelData.closed ? "closed"
-                                                           : modelData.openEdges + " open edges"
+                            text: componentRow.closed ? "●" : "○"
+                            color: componentRow.closed ? Material.color(Material.Green, Material.Shade300)
+                                                       : Material.color(Material.Orange, Material.Shade300)
+                            ToolTip.text: componentRow.closed ? "closed"
+                                                              : componentRow.openEdges + " open edges"
                             ToolTip.visible: closedHover.hovered
                             HoverHandler { id: closedHover }
                         }
@@ -188,18 +183,13 @@ Item {
                 id: meshingTab
                 spacing: 8
 
-                property string currentMesher: {
-                    var m = MeshingCtrl.getMeshers();
-                    return m.length > 0 ? m[0] : "";
-                }
-                property var schema: MeshingCtrl.getSchema(currentMesher)
+                // Defaults refresh when another surface is loaded (absolute
+                // units depend on its size)
+                readonly property var schema: MeshingCtrl.schema
                 property var paramValues: ({})
                 // How several checked parts are meshed (services/multibody.py)
                 readonly property var meshModes: ["conforming", "per_body"]
-                property string meshMode: MeshingCtrl.getMeshMode()
-                readonly property int meshedBodies: meshToolsRoot.inputSummary.loaded
-                    ? meshToolsRoot.inputSummary.components.filter(c => c.meshed).length : 0
-                property bool meshing: false
+                readonly property bool meshing: MeshingCtrl.running
                 property string stageLabel: ""
                 property real stageFraction: NaN
                 property double startedAt: 0
@@ -237,32 +227,18 @@ Item {
                 Connections {
                     target: MeshingCtrl
                     function onMeshingStarted() {
-                        meshingTab.meshing = true
                         meshingTab.stageLabel = "Starting…"
                         meshingTab.stageFraction = NaN
                         meshingTab.startedAt = Date.now()
                         meshingTab.elapsedSec = 0
                     }
                     function onMeshingFinished(success) {
-                        meshingTab.meshing = false
                         meshingTab.stageLabel = success ? "Done" : "Cancelled / failed"
                         meshingTab.stageFraction = success ? 1.0 : NaN
                     }
                     function onProgressChanged(stage, fraction, maxEnergy, vNum, tNum) {
                         meshingTab.stageLabel = stage
                         meshingTab.stageFraction = fraction
-                    }
-                }
-
-                // Absolute-unit defaults (edge length, epsilon) depend on
-                // the current surface's bbox — refresh the schema so a newly
-                // loaded surface gets sensible numbers.
-                Connections {
-                    target: PreProcCtrl
-                    function onSessionChanged() {
-                        meshingTab.schema =
-                            MeshingCtrl.getSchema(meshingTab.currentMesher)
-                        meshingTab.meshMode = MeshingCtrl.getMeshMode()
                     }
                 }
 
@@ -319,7 +295,7 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    visible: meshingTab.meshedBodies > 1
+                    visible: PreProcCtrl.meshedComponentCount > 1
                     Label {
                         text: "Parts"
                         Layout.preferredWidth: 130
@@ -334,8 +310,8 @@ Item {
                         Layout.fillWidth: true
                         enabled: !meshingTab.meshing
                         model: ["Conforming", "Separate"]
-                        currentIndex: Math.max(0, meshingTab.meshModes.indexOf(meshingTab.meshMode))
-                        onActivated: (i) => meshingTab.meshMode = meshingTab.meshModes[i]
+                        currentIndex: Math.max(0, meshingTab.meshModes.indexOf(MeshingCtrl.meshMode))
+                        onActivated: (i) => MeshingCtrl.meshMode = meshingTab.meshModes[i]
                     }
                 }
 
@@ -373,17 +349,13 @@ Item {
                     text: meshingTab.meshing ? "Cancel" : "Run"
                     Layout.fillWidth: true
                     enabled: meshingTab.meshing
-                             || (meshToolsRoot.inputSummary.loaded
-                                 && meshToolsRoot.inputSummary.components.some(c => c.meshed)
-                                 && meshingTab.currentMesher !== "")
+                             || (PreProcCtrl.meshedComponentCount > 0 && MeshingCtrl.mesher !== "")
                     Material.background: meshingTab.meshing
                                          ? Material.color(Material.Red, Material.Shade700)
                                          : undefined
                     onClicked: {
                         if (meshingTab.meshing) MeshingCtrl.cancelMesher()
-                        else MeshingCtrl.runMesher(meshingTab.currentMesher,
-                                                   meshingTab.paramValues,
-                                                   meshingTab.meshMode)
+                        else MeshingCtrl.runMesher(meshingTab.paramValues)
                     }
                 }
             }

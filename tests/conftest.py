@@ -29,3 +29,21 @@ def two_cubes(unit_cube):
     V = np.vstack([P, P + [0, 0, 1]])
     return (V, np.vstack([T, T + n]), np.vstack([F, F + n]),
             np.repeat(np.array([0, 1], dtype=np.int32), len(T)))
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """Event loop for controllers (queued signals, background jobs)."""
+    from PySide6.QtCore import QCoreApplication
+    return QCoreApplication.instance() or QCoreApplication([])
+
+
+@pytest.fixture
+def finish_jobs(qapp):
+    """finish_jobs(jobs): wait for the running background job and deliver
+    its result on this (the GUI) thread."""
+    def finish(jobs):
+        jobs.wait(30)
+        qapp.processEvents()
+        assert not jobs.busy
+    return finish

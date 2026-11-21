@@ -1,6 +1,6 @@
 import traceback
 
-from PySide6.QtCore import Slot, Signal, QObject, QThread
+from PySide6.QtCore import Property, Slot, Signal, QObject, QThread
 
 from pvp.meshing.FTetWildMesher import FTetWildMesher, MeshingCancelled
 from pvp.model.project import Project
@@ -48,21 +48,64 @@ class MeshingCtrl(QObject):
     # stage label, fraction (NaN = indeterminate), max_energy (NaN outside
     # optimization), v_num, t_num (-1 outside optimization)
     progressChanged = Signal(str, float, float, int, int)
+    runningChanged  = Signal()
+    mesherChanged   = Signal()
+    schemaChanged   = Signal()
+    meshModeChanged = Signal()
 
     def __init__(self, project: Project, preproc_ctrl):
         super().__init__()
         self.__meshers = {m.name: m for m in [FTetWildMesher()]}
+        self.__mesher = next(iter(self.__meshers))
         self.__project = project
         self.__preproc_ctrl = preproc_ctrl
         self.__thread: QThread | None = None
         self.__worker: _MeshingWorker | None = None
+        self.__meshed_surface = None    # input surface of the running job
+        # Absolute-unit defaults depend on the surface, the mode on the project
+        preproc_ctrl.sessionChanged.connect(self.schemaChanged)
+        preproc_ctrl.sessionChanged.connect(self.meshModeChanged)
+        self.mesherChanged.connect(self.schemaChanged)
 
-    @Slot(result='QVariantList')
-    def getMeshers(self) -> list:
+    # --- properties ----------------------------------------------------------
+
+    @Property('QVariantList', constant=True)
+    def meshers(self) -> list:
         return list(self.__meshers.keys())
 
-    @Slot(str, result='QVariantList')
-    def getSchema(self, mesher_name: str) -> list:
+    def __get_mesher(self) -> str:
+        return self.__mesher
+
+    def __set_mesher(self, name: str):
+        if name in self.__meshers and name != self.__mesher:
+            self.__mesher = name
+            self.mesherChanged.emit()
+
+    mesher = Property(str, __get_mesher, __set_mesher, notify=mesherChanged)
+
+    @Property('QVariantList', notify=schemaChanged)
+    def schema(self) -> list:
+        """Parameters of the current mesher: name, label, default (the last
+        run's value on this project, else relative to the model size), min,
+        max, step, tooltip."""
+        return self.__schema(self.__mesher)
+
+    def __get_mesh_mode(self) -> str:
+        return self.__project.mesh_mode
+
+    def __set_mesh_mode(self, mode: str):
+        if mode in multibody.MESH_MODES and mode != self.__project.mesh_mode:
+            self.__project.mesh_mode = mode
+            self.meshModeChanged.emit()
+
+    # How several checked components are meshed (services/multibody.py)
+    meshMode = Property(str, __get_mesh_mode, __set_mesh_mode, notify=meshModeChanged)
+
+    @Property(bool, notify=runningChanged)
+    def running(self) -> bool:
+        return self.__thread is not None
+
+    def __schema(self, mesher_name: str) -> list:
         m = self.__meshers.get(mesher_name)
         if not m:
             return []
@@ -82,16 +125,16 @@ class MeshingCtrl(QObject):
             "tooltip": p.tooltip,
         } for p in m.param_schema(bbox_diag or None)]
 
-    @Slot(result=str)
-    def getMeshMode(self) -> str:
-        return self.__project.mesh_mode
+    # --- running ---------------------------------------------------------------
 
-    @Slot(str, 'QVariantMap', str, result=bool)
-    def runMesher(self, mesher_name: str, params, mode: str = multibody.CONFORMING) -> bool:
-        if self.__thread is not None and self.__thread.isRunning():
+    @Slot('QVariantMap', result=bool)
+    def runMesher(self, params) -> bool:
+        """Mesh the checked components with the current mesher and meshMode."""
+        if self.__thread is not None:
             print("Meshing: already running")
             return False
 
+        mesher_name, mode = self.__mesher, self.__project.mesh_mode
         m = self.__meshers.get(mesher_name)
         if m is None:
             return False
@@ -114,6 +157,7 @@ class MeshingCtrl(QObject):
         project.mesher_name = mesher_name
         project.mesher_params = dict(param_dict)
         project.mesh_mode = mode
+        self.__meshed_surface = surface
 
         self.__thread = QThread()
         self.__worker = _MeshingWorker(m, surface, bodies, param_dict, mode)
@@ -130,6 +174,7 @@ class MeshingCtrl(QObject):
         self.__thread.destroyed.connect(self.__on_thread_destroyed)
 
         self.meshingStarted.emit()
+        self.runningChanged.emit()
         self.__thread.start()
         return True
 
@@ -137,7 +182,12 @@ class MeshingCtrl(QObject):
     def __on_worker_finished(self, success: bool, result):
         # Runs on GUI thread (worker.finished → auto-queued).
         if success and result is not None:
-            self.__preproc_ctrl.take_mesh_result(*result)
+            if self.__project.surface is self.__meshed_surface:
+                self.__preproc_ctrl.take_mesh_result(*result)
+            else:   # another file was opened meanwhile
+                print("Meshing: input changed while meshing, result discarded")
+                success = False
+        self.__meshed_surface = None
         self.meshingFinished.emit(success)
         # No explicit cleanup — Qt handles it via the deleteLater chain above.
 
@@ -145,6 +195,7 @@ class MeshingCtrl(QObject):
     def __on_thread_destroyed(self):
         self.__thread = None
         self.__worker = None
+        self.runningChanged.emit()
 
     @Slot(result=bool)
     def cancelMesher(self) -> bool:
@@ -158,7 +209,7 @@ class MeshingCtrl(QObject):
         implementations used QThread.terminate(), which crashed the process
         when it fired while fTetWild / TBB held locks.
         """
-        if self.__thread is None or not self.__thread.isRunning():
+        if self.__thread is None:
             return False
         if self.__worker is not None:
             self.__worker.cancel_requested = True

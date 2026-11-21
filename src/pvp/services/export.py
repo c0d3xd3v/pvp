@@ -1,5 +1,7 @@
 """Volume-mesh export: the project's tets + boundary partitions as an
 ExportMesh, written in one of the formats of fileio/formats.py."""
+from dataclasses import dataclass
+
 import numpy as np
 
 from pvp.fileio.export_model import BCGroup, ExportMesh
@@ -67,9 +69,18 @@ def export_summary(project: Project) -> dict:
             "tets": len(project.volume.tetrahedra)}
 
 
-def export_volume(project: Project, path: str, format_key: str, quadratic: bool = False) -> tuple[str, ExportMesh]:
-    """Write the volume mesh; returns the path actually written (extension
-    added if missing) and the exported mesh. Raises on errors."""
+@dataclass
+class ExportJob:
+    """Everything needed to write an export, detached from the project."""
+    path: str              # with the format's extension
+    format_key: str
+    quadratic: bool
+    mesh: ExportMesh
+
+
+def prepare_export(project: Project, path: str, format_key: str,
+                   quadratic: bool = False) -> ExportJob:
+    """Validate and snapshot (GUI thread, fast). Raises on errors."""
     fmt = EXPORT_FORMATS.get(format_key)
     if fmt is None:
         raise ValueError(f"Unknown export format: {format_key!r}")
@@ -77,9 +88,21 @@ def export_volume(project: Project, path: str, format_key: str, quadratic: bool 
         raise ValueError("No volume mesh to export.")
     if not path.endswith(fmt.ext):
         path += fmt.ext
-    mesh = build_export_mesh(project)
+    return ExportJob(path, format_key, bool(quadratic and fmt.quadratic), build_export_mesh(project))
+
+
+def write_export(job: ExportJob) -> ExportJob:
+    """Write the file (any thread, the slow part). Raises on errors."""
+    fmt = EXPORT_FORMATS[job.format_key]
     if fmt.quadratic:
-        fmt.writer(path, mesh, quadratic=bool(quadratic))
+        fmt.writer(job.path, job.mesh, quadratic=job.quadratic)
     else:
-        fmt.writer(path, mesh)
-    return path, mesh
+        fmt.writer(job.path, job.mesh)
+    return job
+
+
+def export_volume(project: Project, path: str, format_key: str, quadratic: bool = False) -> tuple[str, ExportMesh]:
+    """Write the volume mesh; returns the path actually written (extension
+    added if missing) and the exported mesh. Raises on errors."""
+    job = write_export(prepare_export(project, path, format_key, quadratic))
+    return job.path, job.mesh

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Pvp
 
 ColumnLayout {
     id: solutionRoot
@@ -22,10 +23,6 @@ ColumnLayout {
 
     onAnimTimeChanged: ResultCtrl.setAnimationTime(animTime)
 
-    function updateFunctionList() {
-            comboBox.model = ResultCtrl.getFunctionNames()
-    }
-    
     function updateVectorDisplacement() {
         var s = parseFloat(displacementScaling.text)
         var c = switchVectorValued.checked
@@ -57,8 +54,6 @@ ColumnLayout {
         navvc.to = vectorValuedControls.height
         navvc_.to = vectorValuedControls.height - animationControls.height 
         close()
-        updateFunctionList()
-        MainCtrl.meshLoaded.connect(updateFunctionList)
     }
     
     RowLayout {
@@ -70,15 +65,15 @@ ColumnLayout {
         ComboBox {
             id: comboBox
             Layout.fillWidth: true
+            model: ResultCtrl.functionNames
             onCurrentTextChanged: function() {
-                if(MainCtrl !== undefined && ResultCtrl.getFunctionNames().length > 0) {
-                    numAnim.running = false
-                    animationButton.icon.source = "qrc:/icons/pqVcrPlay.svg"
-                    ResultCtrl.selectFunctionByName(currentText)
-                    vectorValuedControls.visible = ResultCtrl.isCurrentFieldVectorValued()
-                    if(vectorValuedControls.visible)
-                        updateVectorDisplacement()
-                }
+                if (currentText === "")
+                    return
+                numAnim.running = false
+                animationButton.icon.source = "qrc:/icons/pqVcrPlay.svg"
+                ResultCtrl.selectFunctionByName(currentText)
+                if (ResultCtrl.currentFieldVectorValued)
+                    updateVectorDisplacement()
             }
         }
     }
@@ -87,6 +82,7 @@ ColumnLayout {
         id:vectorValuedControls
         Layout.fillWidth: true
         clip: true
+        visible: ResultCtrl.currentFieldVectorValued
 
         RowLayout {
             spacing: 1

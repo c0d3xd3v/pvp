@@ -28,8 +28,10 @@ def test_surface_only_has_empty_tets(unit_cube):
 def test_read_surface_scales_to_mm(tmp_path, unit_cube):
     P, _, F = unit_cube
     import igl
+    from pvp.fileio.readers import _c_numeric_locale
     path = str(tmp_path / "cube.stl")
-    igl.write_triangle_mesh(path, P, F)
+    with _c_numeric_locale():   # igl writes ASCII with printf; a Qt app sets LC_NUMERIC
+        igl.write_triangle_mesh(path, P, F)
     m = read_surface(path, scale=10.0)
     assert len(m.triangles) == len(F) and not m.has_tetrahedra
     assert m.bbox_diagonal() == pytest.approx(10 * np.sqrt(3))

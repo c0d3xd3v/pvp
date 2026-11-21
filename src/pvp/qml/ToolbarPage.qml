@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import Pvp
 
 RowLayout {
     id: toolbarLayout
@@ -51,16 +52,11 @@ RowLayout {
         flat: true
         icon.name: "document-save"
         display: AbstractButton.IconOnly
-        enabled: PreProcCtrl.canSaveProject()
+        enabled: PreProcCtrl.canSaveProject
         ToolTip.visible: hovered
         ToolTip.text: "Save project (.pvp)"
         ToolTip.delay: 500
         onClicked: saveProjectDialog.open()
-
-        Connections {
-            target: PreProcCtrl
-            function onSessionChanged() { saveProjectButton.enabled = PreProcCtrl.canSaveProject() }
-        }
     }
 
     FileDialog {
@@ -69,23 +65,8 @@ RowLayout {
         fileMode: FileDialog.SaveFile
         nameFilters: ["pvp project (*.pvp)"]
         defaultSuffix: "pvp"
-        onAccepted: {
-            var err = PreProcCtrl.saveProject(saveProjectDialog.selectedFile.toString())
-            if (err !== "") {
-                saveErrorLabel.text = err
-                saveErrorDialog.open()
-            }
-        }
-    }
-
-    Dialog {
-        id: saveErrorDialog
-        title: "Saving failed"
-        modal: true
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        standardButtons: Dialog.Ok
-        Label { id: saveErrorLabel; wrapMode: Text.WordWrap }
+        // errors are shown by main.qml (Jobs.failed)
+        onAccepted: PreProcCtrl.saveProject(saveProjectDialog.selectedFile.toString())
     }
 
     RoundButton {
@@ -97,16 +78,11 @@ RowLayout {
         flat: true
         icon.source: "qrc:/icons/export.svg"
         display: AbstractButton.IconOnly
-        enabled: PreProcCtrl.canExportVolume()
+        enabled: PreProcCtrl.canExportVolume
         ToolTip.visible: hovered
         ToolTip.text: "Export"
         ToolTip.delay: 500
         onClicked: exportDialog.open()
-
-        Connections {
-            target: PreProcCtrl
-            function onSessionChanged() { exportButton.enabled = PreProcCtrl.canExportVolume() }
-        }
     }
 
     Item {

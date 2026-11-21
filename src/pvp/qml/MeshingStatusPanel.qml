@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Pvp
 
 // Floating overlay that only appears while the mesher is running. Shows
 // stage/elapsed time plus live max-energy and vertex/tet counts emitted

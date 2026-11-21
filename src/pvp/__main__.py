@@ -73,12 +73,14 @@ if __name__ == "__main__":
     app = QGuiApplication()
     app.setWindowIcon(QIcon(":/icons/pvp.svg"))
     QQuickStyle.setStyle("Material")
-    engine = QQmlApplicationEngine()
     mainctrl = MainCtrl()
     mainctrl.set_cmd_args(sys.argv)
+    # Before the engine exists: registered after it, QML failed to load
+    # Material's Dialog ("Type Dialog unavailable", PySide 6.10).
+    mainctrl.register_qml_singletons()
 
+    engine = QQmlApplicationEngine()
     engine.addImportPath(':/qml/')
-    mainctrl.setupContext(engine)
     engine.load('qrc:/qml/main.qml')
 
     toplevel = engine.rootObjects()[0]

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import Pvp
 
 Item {
     id: root
@@ -38,18 +39,7 @@ Item {
         id: nativeDialog
         title: "Select File"
 
-        onAccepted: {
-            var kind = MainCtrl.fileKind(nativeDialog.selectedFile.toString())
-            if (kind === "result") {
-                root.__pendingPath = nativeDialog.selectedFile
-                resultTypeDialog.open()
-            } else if (kind === "surface") {
-                root.__pendingPath = nativeDialog.selectedFile
-                unitsDialog.open()
-            } else {
-                MainCtrl.loadMesh(nativeDialog.selectedFile)
-            }
-        }
+        onAccepted: root.openWithPath(nativeDialog.selectedFile)
         onRejected: {}
     }
 

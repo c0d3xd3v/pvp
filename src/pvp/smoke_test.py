@@ -43,9 +43,11 @@ def _check_vtk():
 def _check_qml():
     from PySide6.QtCore import QUrl
     from PySide6.QtQml import QQmlEngine, QQmlComponent
-    import pvp.visualization.qtquick.VTKItem  # noqa: F401  registers QmlVtk
+    import pvp.visualization.qtquick.VTKItem  # noqa: F401  registers VTKItem in Pvp
     from pvp import resources_rc          # noqa: F401  qrc:/ data
+    from pvp.controllers.MainCtrl import MainCtrl
 
+    MainCtrl().register_qml_singletons()   # the QML imports Pvp and uses them
     engine = QQmlEngine()
     engine.addImportPath(':/qml/')
     for name in QML_FILES:

@@ -67,7 +67,7 @@ def test_project_file_round_trip(meshed, tmp_path):
 def test_broken_project_file_leaves_project_alone(meshed, tmp_path):
     bad = tmp_path / "bad.pvp"
     bad.write_bytes(b"not hdf5")
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError, match="not a pvp project file"):
         project_ops.open_project_file(meshed, str(bad))
     assert meshed.name == "cube" and len(meshed.partitions.all()) == 2
 

@@ -124,6 +124,9 @@ def project_state(project: Project) -> project_h5.ProjectState:
         mesher_name=project.mesher_name,
         mesher_params=dict(project.mesher_params),
         mesh_mode=project.mesh_mode,
+        sizing_points=np.array([p.position for p in project.sizing_points]).reshape(-1, 3),
+        sizing_sizes=np.array([p.size for p in project.sizing_points], dtype=np.float64),
+        sizing_growth=project.sizing_growth,
     )
     if project.volume is not None and project.volume.has_tetrahedra:
         state.volume_vertices = project.volume.vertices
@@ -159,6 +162,11 @@ def read_project_file(path: str) -> Project:
     project.source_name, project.source_bytes = state.source_name, state.source_bytes
     project.mesher_name, project.mesher_params = state.mesher_name, dict(state.mesher_params)
     project.mesh_mode = state.mesh_mode
+    if state.sizing_points is not None:
+        from pvp.services.sizing import SizingPoint
+        project.sizing_points = [SizingPoint(np.array(p, dtype=np.float64), float(h))
+                                 for p, h in zip(state.sizing_points, state.sizing_sizes)]
+        project.sizing_growth = state.sizing_growth
     project.normal_angle = state.normal_angle
     project.partitions.restore(state.partitions, state.partition_ids,
                                state.next_partition_id, state.current_partition)

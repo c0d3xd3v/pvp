@@ -58,6 +58,13 @@ class ClipPlane:
         self.__rep.SetNormal(*self.plane.GetNormal())
         self.__rep.GetPlane(self.plane)
 
+    def move_to(self, origin):
+        """Put the plane through `origin`, keeping its normal."""
+        self.plane.SetOrigin(*origin)
+        if self.__rep is not None:
+            self.__rep.SetOrigin(*origin)
+            self.__rep.Modified()
+
     def volume_filter(self, unstructured_grid):
         """Whole-cell clipping for a volume mesh: keeps only cells fully on the
         kept side. ExtractInsideOff matches the mapper.AddClippingPlane convention

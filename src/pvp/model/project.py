@@ -8,6 +8,7 @@ import numpy as np
 from pvp.geometry.surface_check import component_labels
 from pvp.model.mesh import Mesh
 from pvp.model.partitions import Partitions
+from pvp.services.sizing import DEFAULT_GROWTH, SizingPoint
 
 DEFAULT_NORMAL_ANGLE = 10.0
 
@@ -36,6 +37,14 @@ class Project:
     mesher_params: dict = field(default_factory=dict)
     # How several bodies are meshed: "conforming" or "per_body" (services/multibody.py)
     mesh_mode:     str = "conforming"
+    # Local edge lengths at points on the surface (services/sizing.py) and
+    # how fast the size grows away from them
+    sizing_points: list[SizingPoint] = field(default_factory=list)
+    sizing_growth: float = DEFAULT_GROWTH
+    # Cached background tet mesh of the sizing field (not saved) and what it
+    # was built from
+    sizing_background: object | None = None
+    sizing_background_key: tuple | None = None
 
     def start(self, name: str, surface: Mesh, source_path: str | None = None):
         """Replace everything with a new input surface. With source_path the
@@ -43,6 +52,8 @@ class Project:
         self.name = name
         self.surface, self.volume, self.volume_face_map, self.background = surface, None, None, None
         self.volume_regions = None
+        self.sizing_points, self.sizing_growth = [], DEFAULT_GROWTH
+        self.sizing_background = self.sizing_background_key = None
         self.set_components(component_labels(surface.triangles))
         if source_path is not None:
             p = Path(source_path)

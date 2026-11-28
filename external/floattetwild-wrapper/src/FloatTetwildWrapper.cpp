@@ -9,6 +9,9 @@
 #include <memory>
 #include <iostream>
 #include <numeric>
+#include <set>
+#include <array>
+#include <algorithm>
 
 #include <floattetwild/AABBWrapper.h>
 #include <floattetwild/FloatTetDelaunay.h>
@@ -117,13 +120,24 @@ public:
     std::vector<int> input_tags;
 
     bool skip_simplify = false;
+    bool disable_filtering = false;
     bool nobinary = false;
     bool nocolor = false;
     bool export_raw = false;
 
     double stop_energy;
+    int max_its = 80;
+    int post_passes = 0;
     double ideal_edge_length_rel;
     double eps_rel;
+
+    // Sizing field (background tet mesh), flattened as fTetWild stores it
+    bool has_sizing_field = false;
+    Eigen::VectorXd sizing_V, sizing_values;
+    Eigen::VectorXi sizing_T;
+
+    // Tet vertex id -> index in the nodes of the last getSurfaceIndices (-1 = dropped)
+    std::vector<int> output_index;
 
     static bool is_initialized;
     std::unique_ptr<tbb::global_control> scheduler;
@@ -187,13 +201,23 @@ public:
             tbb::global_control::max_allowed_parallelism, num_threads);
     }
 
-    void loadMeshGeometry(Eigen::MatrixXf &nodes, Eigen::MatrixXi &tris) {
+    void loadMeshGeometry(const Eigen::MatrixXd &nodes, const Eigen::MatrixXi &tris,
+                          const Eigen::VectorXi &tags) {
         emit_progress("preprocessing", 0, 0, true);
         delete mesh;
         mesh = new floatTetWild::Mesh();
         mesh->params.stop_energy = stop_energy;
+        mesh->params.max_its = max_its;
         mesh->params.ideal_edge_length_rel = ideal_edge_length_rel;
         mesh->params.eps_rel = eps_rel;
+        mesh->params.disable_filtering = disable_filtering;
+        if (has_sizing_field) {
+            mesh->params.apply_sizing_field = true;
+            mesh->params.V_sizing_field = sizing_V;
+            mesh->params.T_sizing_field = sizing_T;
+            mesh->params.values_sizing_field = sizing_values;
+        }
+        output_index.clear();
 
         points.clear();
         faces.clear();
@@ -206,7 +230,11 @@ public:
 
         delete input_mesh;
         input_mesh = new GEO::Mesh();
+        // load_mesh reorders the faces (Morton order) and carries `flags`
+        // along as a facet attribute — so the tags go in as flags.
         std::vector<int> flags;
+        if (tags.size() == (Eigen::Index)faces.size())
+            flags.assign(tags.data(), tags.data() + tags.size());
         floatTetWild::MeshIO::load_mesh(points, faces, *input_mesh, flags);
 
         delete tree;
@@ -216,7 +244,10 @@ public:
         if (!params.init(tree->get_sf_diag()))
             std::cout << "Initialization failed" << std::endl;
 
-        input_tags.resize(faces.size(), 0);
+        if (flags.size() == faces.size())
+            input_tags = flags;
+        else
+            input_tags.assign(faces.size(), 0);
         floatTetWild::simplify(points, faces, input_tags, *tree, params, skip_simplify);
         tree->init_b_mesh_and_tree(points, faces, *mesh);
     }
@@ -257,12 +288,64 @@ public:
                 } else {
                     floatTetWild::filter_outside(*mesh);
                 }
+                if (post_passes > 0)
+                    post_optimize();
             }
         }
         emit_progress("done", 0, 0, true);
     }
 
-    void getSurfaceIndices(Eigen::MatrixXi &tris, Eigen::MatrixXi &tets, Eigen::MatrixXf &nodes) {
+    // Improve the kept tets after filtering. fTetWild's main optimization
+    // spends its iterations on the whole box, outside tets included; this
+    // works on what is left. Filtering only flags tets as removed, so the
+    // vertices' conn_tets still list them — drop those first, then freeze the
+    // vertices on the boundary of the kept mesh so its surface can't change
+    // (is_freezed blocks collapses and smoothing at them, and swaps of edges
+    // between two of them). No splits: the size stays as it is.
+    void post_optimize() {
+        using namespace floatTetWild;
+        auto& tets = mesh->tets;
+        auto& verts = mesh->tet_vertices;
+        for (auto& v : verts) {
+            if (v.is_removed)
+                continue;
+            v.conn_tets.erase(std::remove_if(v.conn_tets.begin(), v.conn_tets.end(),
+                                             [&](int t) { return tets[t].is_removed; }),
+                              v.conn_tets.end());
+        }
+        // Boundary faces = faces of exactly one kept tet
+        std::vector<std::array<int, 3>> fs;
+        fs.reserve(tets.size() * 4);
+        for (const auto& t : tets) {
+            if (t.is_removed)
+                continue;
+            for (int j = 0; j < 4; j++) {
+                std::array<int, 3> f = {{t[(j + 1) % 4], t[(j + 2) % 4], t[(j + 3) % 4]}};
+                std::sort(f.begin(), f.end());
+                fs.push_back(f);
+            }
+        }
+        std::sort(fs.begin(), fs.end());
+        for (size_t i = 0; i < fs.size();) {
+            size_t k = i + 1;
+            while (k < fs.size() && fs[k] == fs[i])
+                k++;
+            if (k - i == 1)
+                for (int v : fs[i])
+                    verts[v].is_freezed = true;
+            i = k;
+        }
+
+        for (int i = 0; i < post_passes; i++) {
+            double e = mesh->get_max_energy();
+            emit_progress("polishing", i, post_passes, true, e, mesh->get_v_num(), mesh->get_t_num());
+            if (e < stop_energy)
+                break;
+            operation(*mesh, *tree, {{0, 1, 1, 1}});
+        }
+    }
+
+    void getSurfaceIndices(Eigen::MatrixXi &tris, Eigen::MatrixXi &tets, Eigen::MatrixXd &nodes) {
         using namespace floatTetWild;
 
         std::map<int, int> old2new;
@@ -295,34 +378,66 @@ public:
         Eigen::MatrixXi Ts, I;
         igl::remove_unreferenced(V, T, Vs, Ts, I);
 
+        output_index.assign(mesh->tet_vertices.size(), -1);
+        for (const auto& [old_id, new_id] : old2new)
+            output_index[old_id] = I(new_id);
+
         Mesh temp_mesh;
         for (int i = 0; i < Vs.rows(); i++)
             temp_mesh.tet_vertices.emplace_back(Vs.row(i));
         for (int i = 0; i < Ts.rows(); i++)
             temp_mesh.tets.emplace_back(Ts.row(i));
 
-        nodes.resize(Vs.rows(), 3);
-        for (int i = 0; i < Vs.rows(); i++)
-            nodes.row(i) = Vs.row(i).cast<float>();
+        nodes = Vs;
 
         tets = Ts;
 
         ::get_boundary_surface_indices(temp_mesh, tris);
     }
 
+    Eigen::MatrixXi getTaggedFaces(int tag) {
+        using namespace floatTetWild;
+        std::set<std::array<int, 3>> seen;
+        std::vector<std::array<int, 3>> out;
+        if (mesh == nullptr || output_index.size() != mesh->tet_vertices.size())
+            return Eigen::MatrixXi(0, 3);
+        for (const auto& t : mesh->tets) {
+            if (t.is_removed)
+                continue;
+            for (int j = 0; j < 4; j++) {
+                if (t.is_surface_fs[j] == NOT_SURFACE || t.is_surface_fs[j] == KNOWN_NOT_SURFACE
+                    || t.surface_tags[j] != tag)
+                    continue;
+                std::array<int, 3> f = {{output_index[t[(j + 1) % 4]],
+                                         output_index[t[(j + 2) % 4]],
+                                         output_index[t[(j + 3) % 4]]}};
+                if (f[0] < 0 || f[1] < 0 || f[2] < 0)
+                    continue;
+                std::array<int, 3> key = f;
+                std::sort(key.begin(), key.end());
+                if (seen.insert(key).second)
+                    out.push_back(f);
+            }
+        }
+        Eigen::MatrixXi F((Eigen::Index)out.size(), 3);
+        for (size_t i = 0; i < out.size(); i++)
+            F.row(i) << out[i][0], out[i][1], out[i][2];
+        return F;
+    }
+
     void save(const std::string& path) {
         Eigen::MatrixXi F, T;
-        Eigen::MatrixXf V;
+        Eigen::MatrixXd V;
         getSurfaceIndices(F, T, V);
 
         floatTetWild::Mesh m;
         for(int i = 0; i < V.rows(); i++)
-            m.tet_vertices.emplace_back(V.row(i).cast<double>());
+            m.tet_vertices.emplace_back(V.row(i).cast<Scalar>());
         for(int i = 0; i < T.rows(); i++)
             m.tets.emplace_back(T.row(i));
 
         auto& params = mesh->params;
-        igl::write_triangle_mesh(path + "_" + params.postfix + ".obj", V.cast<double>(), F);
+        igl::write_triangle_mesh(path + "_" + params.postfix + ".obj", V, F);
         floatTetWild::MeshIO::write_mesh(path + "_" + params.postfix + ".msh", m, false, {}, false);
     }
 };
@@ -335,8 +450,9 @@ FTetWildWrapper::FTetWildWrapper(double stop_energy, double ideal_edge_length_re
 
 FTetWildWrapper::~FTetWildWrapper() { delete impl; }
 
-void FTetWildWrapper::loadMeshGeometry(Eigen::MatrixXf &nodes, Eigen::MatrixXi &tris) {
-    impl->loadMeshGeometry(nodes, tris);
+void FTetWildWrapper::loadMeshGeometry(const Eigen::MatrixXd &nodes, const Eigen::MatrixXi &tris,
+                                       const Eigen::VectorXi &tags) {
+    impl->loadMeshGeometry(nodes, tris, tags);
 }
 
 void FTetWildWrapper::tetrahedralize() {
@@ -347,7 +463,7 @@ void FTetWildWrapper::save(const std::string &path) {
     impl->save(path);
 }
 
-void FTetWildWrapper::getSurfaceIndices(Eigen::MatrixXi &tris, Eigen::MatrixXi &tets, Eigen::MatrixXf &nodes) {
+void FTetWildWrapper::getSurfaceIndices(Eigen::MatrixXi &tris, Eigen::MatrixXi &tets, Eigen::MatrixXd &nodes) {
     impl->getSurfaceIndices(tris, tets, nodes);
 }
 
@@ -357,4 +473,39 @@ void FTetWildWrapper::setProgressCallback(ProgressCallback cb) {
 
 void FTetWildWrapper::requestCancel() {
     impl->cancel_requested.store(true, std::memory_order_release);
+}
+
+void FTetWildWrapper::setSizingField(const Eigen::MatrixXd &V, const Eigen::MatrixXi &T,
+                                     const Eigen::VectorXd &values) {
+    if (V.cols() != 3 || T.cols() != 4 || values.size() != V.rows())
+        throw std::invalid_argument("setSizingField: need V (n x 3), T (m x 4), values (n)");
+    if (T.size() > 0 && (T.minCoeff() < 0 || T.maxCoeff() >= V.rows()))
+        throw std::invalid_argument("setSizingField: tet index out of range");
+    // fTetWild wants row-major flattened arrays
+    Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor> Vr = V;
+    Eigen::Matrix<int, Eigen::Dynamic, 4, Eigen::RowMajor> Tr = T;
+    impl->sizing_V = Eigen::Map<const Eigen::VectorXd>(Vr.data(), Vr.size());
+    impl->sizing_T = Eigen::Map<const Eigen::VectorXi>(Tr.data(), Tr.size());
+    impl->sizing_values = values;
+    impl->has_sizing_field = V.rows() > 0 && T.rows() > 0;
+}
+
+void FTetWildWrapper::setDisableFiltering(bool disable) {
+    impl->disable_filtering = disable;
+}
+
+void FTetWildWrapper::setSkipSimplify(bool skip) {
+    impl->skip_simplify = skip;
+}
+
+void FTetWildWrapper::setMaxIterations(int max_its) {
+    impl->max_its = std::max(1, max_its);
+}
+
+void FTetWildWrapper::setPostPasses(int passes) {
+    impl->post_passes = std::max(0, passes);
+}
+
+Eigen::MatrixXi FTetWildWrapper::getTaggedFaces(int tag) {
+    return impl->getTaggedFaces(tag);
 }

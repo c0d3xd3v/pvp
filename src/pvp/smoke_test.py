@@ -13,7 +13,7 @@ QML_FILES = [
     "main.qml", "SidePage.qml", "ToolbarPage.qml", "ExportDialog.qml",
     "OpenMeshFileDialog.qml", "SolutionControl.qml",
     "TriangleMeshRenderingControls.qml", "TriangleMeshToolsControls.qml",
-    "MeshingStatusPanel.qml",
+    "MeshingStatusPanel.qml", "NumberSpin.qml",
     "partitioning/PartitionList.qml",
 ]
 

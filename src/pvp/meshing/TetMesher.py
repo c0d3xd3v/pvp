@@ -10,8 +10,9 @@ class ParamSpec:
     default: float
     min_value: float
     max_value: float
-    step: float = 0.001
+    step: float = 0.001          # linear step of the UI spin box
     tooltip: str = ""
+    relative_steps: bool = False # spin box steps by a percentage of the value (lengths)
 
 
 @dataclass

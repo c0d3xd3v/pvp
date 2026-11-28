@@ -101,3 +101,20 @@ def test_cancel_between_bodies(two_cubes, unit_cube):
         multibody.mesh_bodies(mesher, V, F, _bodies(F), {}, multibody.PER_BODY,
                               cancelled=lambda: mesher.calls >= 1)
     assert mesher.calls == 1
+
+
+@pytest.mark.parametrize("mode", [multibody.PER_BODY, multibody.CONFORMING])
+def test_netgen_steps_keep_boundary_and_regions(two_cubes, unit_cube, mode):
+    V, T, F, regions = two_cubes
+    stages = []
+    plain, map0, reg0 = multibody.mesh_bodies(_FakeMesher(unit_cube), V, F, _bodies(F), {}, mode)
+    result, face_map, got = multibody.mesh_bodies(
+        _FakeMesher(unit_cube), V, F, _bodies(F), {"netgen_steps": 2}, mode,
+        progress=lambda s, *a: stages.append(s))
+    assert "Improving tets (Netgen)" in stages
+    assert np.array_equal(result.triangles, plain.triangles)
+    assert np.array_equal(face_map, map0)
+    assert len(result.vertices) == len(plain.vertices)
+    # tets are new after swaps: check each body by geometry (cube z in [r, r+1])
+    z = result.vertices[result.tetrahedra].mean(axis=1)[:, 2]
+    assert np.array_equal(got, (z > 1).astype(got.dtype))

@@ -51,10 +51,15 @@ class SceneCtrl(QObject):
         self.__clip = ClipPlane()
         self.__wireframe = False
         self.__show_volume = False     # Meshing tab: the tet mesh instead of the input surface
+        self.__quality_colored = False # tets colored by element quality (QualityCtrl)
         self.__partitions = partitions
         self._render_queue = RenderQueue()
         self.__volume_face_map = None  # input triangle per volume boundary triangle
         self.__unmeshed_faces = np.zeros(0, dtype=np.int64)   # drawn translucent, not meshed
+        # hover events are on while a partition is current (region preview)
+        # or on the Input Data tab (component preview)
+        self.__hover_partition = False
+        self.__hover_components = False
         partitions.subscribe(self.__on_partitions_changed)
         self.__partition_view = PartitionView(
             partitions, self._render_queue,
@@ -69,8 +74,19 @@ class SceneCtrl(QObject):
         self._render_queue.set_frame_requester(vtkitem.update)
 
     def __set_hover_enabled(self, enabled: bool):
+        self.__hover_partition = bool(enabled)
+        self.__apply_hover()
+
+    @on_render_thread
+    def set_component_hover(self, enabled: bool):
+        """Hover events also while the Input Data tab previews components."""
+        self.__hover_components = bool(enabled)
+        self.__apply_hover()
+
+    def __apply_hover(self):
         if self.__vtkitem is not None:
-            self.__vtkitem.mouse_interactor.set_hover_enabled(enabled)
+            self.__vtkitem.mouse_interactor.set_hover_enabled(
+                self.__hover_partition or self.__hover_components)
 
     def __renderer(self) -> vtk.vtkRenderer:
         return self.__vtkitem.renderer.renderer
@@ -165,9 +181,10 @@ class SceneCtrl(QObject):
 
         self.__volume_ug = ug
         self.__volume_clip_filter = self.__clip.volume_filter(ug)
+        self.__quality_colored = False   # QualityCtrl colors again once it has the metrics
 
-        if "volume" in self.__role_actors:
-            self.__renderer().RemoveActor(self.__role_actors.pop("volume"))
+        for role in ("volume", "worst_tets"):
+            self.__remove_role_now(role)
 
         mapper = vtk.vtkDataSetMapper()
         if self.__clip.enabled:
@@ -209,6 +226,74 @@ class SceneCtrl(QObject):
         self.__renderer().AddActor(actor)
         self.__apply_visibility()
 
+    @on_render_thread
+    def set_volume_cell_scalars(self, values, lo: float = 0.0, hi: float = 1.0,
+                                bad_is_low: bool = True):
+        """Color the tets by one value per tet on a red (bad) → green (good)
+        scale over [lo, hi]; None = plain volume color. While colored, the
+        partition-colored boundary is hidden so the outer tets show too."""
+        actor = self.__role_actors.get("volume")
+        ug = self.__volume_ug
+        if actor is None or ug is None:
+            return
+        mapper = actor.GetMapper()
+        if values is None or len(values) != ug.GetNumberOfCells():
+            ug.GetCellData().SetScalars(None)
+            mapper.ScalarVisibilityOff()
+            self.__quality_colored = False
+        else:
+            arr = numpy_to_vtk(np.ascontiguousarray(values, dtype=np.float64), deep=True)
+            arr.SetName("quality")
+            ug.GetCellData().SetScalars(arr)
+            ug.Modified()
+            lut = vtk.vtkLookupTable()
+            lut.SetNumberOfTableValues(256)
+            # hue 0 = red, 1/3 = green
+            lut.SetHueRange((0.0, 0.33) if bad_is_low else (0.33, 0.0))
+            lut.SetSaturationRange(0.85, 0.85)
+            lut.SetValueRange(0.95, 0.95)
+            lut.SetTableRange(lo, hi)
+            lut.Build()
+            mapper.SetLookupTable(lut)
+            mapper.SetScalarRange(lo, hi)
+            mapper.SetScalarModeToUseCellData()
+            mapper.ScalarVisibilityOn()
+            self.__quality_colored = True
+        self.__apply_visibility()
+
+    @on_render_thread
+    def show_worst_tets(self, vertices, tetrahedra):
+        """Draw these tets in red and zoom to the first one; with the clip
+        plane on, move it so the first one sits right at the cut."""
+        V = np.asarray(vertices, dtype=np.float64)
+        T = np.asarray(tetrahedra, dtype=np.int64).reshape(-1, 4)
+        if len(T) == 0:
+            self.__remove_role_now("worst_tets")
+            return
+        faces = T[:, [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]].reshape(-1, 3)
+        self.__add_role_actor("worst_tets", _triangle_polydata(V, faces),
+                              color=(1.0, 0.1, 0.1), opacity=1.0, wireframe=False)
+        actor = self.__role_actors["worst_tets"]
+        actor.SetPickable(False)
+        actor.GetProperty().EdgeVisibilityOn()
+        actor.GetProperty().SetEdgeColor(0.3, 0.0, 0.0)
+        actor.GetProperty().SetLineWidth(2.0)
+        # keep the highlight out of the volume clipping: it is meant to be
+        # seen right at the cut
+        actor.GetMapper().RemoveAllClippingPlanes()
+
+        P = V[T[0]]
+        center = P.mean(axis=0)
+        size = max(float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))), 1e-12)
+        if self.__clip.enabled:
+            # whole-tet clipping keeps cells fully on the +normal side
+            n = np.asarray(self.__clip.plane.GetNormal(), dtype=np.float64)
+            self.__clip.move_to(center - n * size)
+        r = 8.0 * size
+        self.__renderer().ResetCamera(center[0] - r, center[0] + r, center[1] - r,
+                                      center[1] + r, center[2] - r, center[2] + r)
+        self.__apply_visibility()
+
     def __update_volume_surface_colors(self):
         actor = self.__role_actors.get("volume_surface")
         if actor is None:
@@ -226,6 +311,55 @@ class SceneCtrl(QObject):
     @on_render_thread
     def add_background_geometry(self, mesh):
         self.__add_role_actor("background", _triangle_polydata(mesh.vertices, mesh.triangles), color=(0.2, 0.9, 0.3), opacity=0.4, wireframe=True)
+
+    @on_render_thread
+    def remove_role(self, role: str):
+        self.__remove_role_now(role)
+
+    @on_render_thread
+    def set_point_mode(self, enabled: bool):
+        """Left click places a point (point_picked) instead of picking a face."""
+        if self.__vtkitem is not None:
+            self.__vtkitem.mouse_interactor.point_mode = bool(enabled)
+
+    @on_render_thread
+    def show_sizing_points(self, points, sizes, min_radius: float):
+        """A sphere per local-size point, diameter = its target edge length
+        (at least 2 * min_radius so small sizes stay visible)."""
+        from vtkmodules.vtkFiltersSources import vtkSphereSource   # only needed here
+        P = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        if len(P) == 0:
+            self.__remove_role_now("sizing_points")
+            return
+        pts = vtk.vtkPoints()
+        pts.SetData(numpy_to_vtk(P, deep=True))
+        pd = vtk.vtkPolyData()
+        pd.SetPoints(pts)
+        radius = np.maximum(np.asarray(sizes, dtype=np.float64) / 2, min_radius)
+        scale = numpy_to_vtk(radius, deep=True)
+        scale.SetName("radius")
+        pd.GetPointData().SetScalars(scale)
+        sphere = vtkSphereSource()
+        sphere.SetRadius(1.0)
+        sphere.SetThetaResolution(16)
+        sphere.SetPhiResolution(12)
+        glyph = vtk.vtkGlyph3D()
+        glyph.SetSourceConnection(sphere.GetOutputPort())
+        glyph.SetInputData(pd)
+        glyph.SetScaleModeToScaleByScalar()
+        glyph.SetScaleFactor(1.0)
+        glyph.SetColorModeToColorByScale()
+        glyph.Update()
+        out = vtk.vtkPolyData()
+        out.DeepCopy(glyph.GetOutput())
+        out.GetPointData().SetScalars(None)
+        self.__add_role_actor("sizing_points", out, color=(1.0, 0.55, 0.1),
+                              opacity=0.9, wireframe=False)
+        self.__role_actors["sizing_points"].SetPickable(False)
+
+    def __remove_role_now(self, role: str):
+        if role in self.__role_actors:
+            self.__renderer().RemoveActor(self.__role_actors.pop(role))
 
     @on_render_thread
     def set_unmeshed_faces(self, face_ids):
@@ -259,9 +393,11 @@ class SceneCtrl(QObject):
         with its boundary surface."""
         volume = self.__role_actors.get("volume")
         show_volume = self.__show_volume and volume is not None
-        for role in ("volume", "volume_surface"):
+        for role in ("volume", "volume_surface", "worst_tets"):
             if role in self.__role_actors:
                 self.__role_actors[role].SetVisibility(show_volume)
+        if self.__quality_colored and "volume_surface" in self.__role_actors:
+            self.__role_actors["volume_surface"].SetVisibility(False)
         if self.__actor is not None:
             self.__actor.SetVisibility(not show_volume)
             self.__actor.preview_actor.SetVisibility(not show_volume)
@@ -349,7 +485,7 @@ class SceneCtrl(QObject):
             if role == "volume" and self.__volume_clip_filter is not None:
                 # Whole-tet clipping via cell filter, not planar mapper clip
                 actor.GetMapper().SetInputConnection(self.__volume_clip_filter.GetOutputPort())
-            else:
+            elif role != "worst_tets":   # the highlight stays visible at the cut
                 actor.GetMapper().AddClippingPlane(self.__clip.plane)
         if self.__result_actor:
             self.__result_actor.GetMapper().AddClippingPlane(self.__clip.plane)

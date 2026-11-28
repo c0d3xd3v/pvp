@@ -1,10 +1,25 @@
+import itertools
 import traceback
 
+import numpy as np
 from PySide6.QtCore import Property, Slot, Signal, QObject, QThread
 
+from pvp.controllers.list_models import RowListModel
 from pvp.meshing.FTetWildMesher import FTetWildMesher, MeshingCancelled
 from pvp.model.project import Project
 from pvp.services import multibody
+from pvp.services.sizing import MIN_GROWTH, SizingPoint
+
+# Default size of a new local-size point, relative to the global edge length
+_NEW_POINT_SIZE_FRAC = 0.25
+
+
+class _SizingJob:
+    """What the worker needs for the local sizes: the points, the box, and
+    the cached background mesh if it still fits (key)."""
+    def __init__(self, points, growth, box, background, key):
+        self.points, self.growth, self.box = points, growth, box
+        self.background, self.key = background, key
 
 
 class _MeshingWorker(QObject):
@@ -13,25 +28,53 @@ class _MeshingWorker(QObject):
     # stage label, fraction (NaN = indeterminate), max_energy (NaN outside the
     # optimization loop), v_num, t_num (-1 outside the optimization loop)
     progress = Signal(str, float, float, int, int)
+    backgroundBuilt = Signal(object, object)   # BackgroundMesh, its cache key
 
-    def __init__(self, mesher, surface, bodies, params, mode):
+    def __init__(self, mesher, surface, bodies, params, mode, sizing_job=None):
         """surface: the input surface; bodies: [(component label, its
-        triangles)] that get meshed; mode: see services/multibody.py."""
+        triangles)] that get meshed; mode: see services/multibody.py;
+        sizing_job: local sizes (_SizingJob) or None."""
         super().__init__()
         self.__mesher = mesher
         self.__surface = surface
         self.__bodies = bodies
         self.__params = params
         self.__mode = mode
+        self.__sizing_job = sizing_job
         self.cancel_requested = False   # set from the GUI thread, polled between runs
+
+    def __sizing_field(self):
+        """(vertices, tets, sizes) of the background mesh, or None."""
+        from pvp.services import sizing
+        job = self.__sizing_job
+        if job is None or not job.points:
+            return None
+        nan = float("nan")
+        bg = job.background
+        if bg is None:
+            self.progress.emit("Background mesh…", nan, nan, -1, -1)
+            SV, SF = self.__surface.vertices, self.__surface.triangles
+            faces = np.concatenate([f for _, f in self.__bodies])
+            bg = sizing.build_background_mesh(self.__mesher, SV, SF[faces], job.box)
+            self.backgroundBuilt.emit(bg, job.key)
+        if self.cancel_requested:
+            raise MeshingCancelled()
+        self.progress.emit("Sizing field…", nan, nan, -1, -1)
+        h_global = float(self.__params.get("ideal_edge_length", 0.0))
+        if h_global <= 0:
+            return None
+        h = sizing.sizing_field(bg, job.points, h_global, job.growth)
+        return bg.vertices, bg.tetrahedra, h
 
     @Slot()
     def run(self):
         try:
+            field = self.__sizing_field()
             result = multibody.mesh_bodies(
                 self.__mesher, self.__surface.vertices, self.__surface.triangles,
                 self.__bodies, self.__params, self.__mode,
-                progress=self.progress.emit, cancelled=lambda: self.cancel_requested)
+                progress=self.progress.emit, cancelled=lambda: self.cancel_requested,
+                sizing=field)
             self.finished.emit(True, result)
         except MeshingCancelled:
             print("Meshing cancelled by user")
@@ -52,9 +95,16 @@ class MeshingCtrl(QObject):
     mesherChanged   = Signal()
     schemaChanged   = Signal()
     meshModeChanged = Signal()
+    sizingGrowthChanged = Signal()
+    pointPlacingChanged = Signal()
 
-    def __init__(self, project: Project, preproc_ctrl):
+    def __init__(self, project: Project, preproc_ctrl, scene_ctrl=None):
         super().__init__()
+        self.__scene_ctrl = scene_ctrl
+        self.__point_placing = False
+        self.__point_keys = itertools.count(1)
+        self.__keys: list[int] = []     # model key per sizing point (stable rows)
+        self.__sizing_model = RowListModel(["key", "x", "y", "z", "size"], key="key", parent=self)
         self.__meshers = {m.name: m for m in [FTetWildMesher()]}
         self.__mesher = next(iter(self.__meshers))
         self.__project = project
@@ -65,7 +115,14 @@ class MeshingCtrl(QObject):
         # Absolute-unit defaults depend on the surface, the mode on the project
         preproc_ctrl.sessionChanged.connect(self.schemaChanged)
         preproc_ctrl.sessionChanged.connect(self.meshModeChanged)
+        preproc_ctrl.sessionChanged.connect(self.__on_session_changed)
         self.mesherChanged.connect(self.schemaChanged)
+
+    @Slot(float, float, float)
+    def point_picked(self, x: float, y: float, z: float):
+        """A click on the surface while placing points (VTK interactor)."""
+        if self.__point_placing:
+            self.addSizingPoint(x, y, z, 0.0)
 
     # --- properties ----------------------------------------------------------
 
@@ -105,6 +162,119 @@ class MeshingCtrl(QObject):
     def running(self) -> bool:
         return self.__thread is not None
 
+    # --- local sizes -----------------------------------------------------------
+
+    @Property(QObject, constant=True)
+    def sizingPoints(self):
+        """Rows: key, x, y, z, size (mm)."""
+        return self.__sizing_model
+
+    def __get_sizing_growth(self) -> float:
+        return self.__project.sizing_growth
+
+    def __set_sizing_growth(self, g: float):
+        g = max(float(g), MIN_GROWTH)
+        if g != self.__project.sizing_growth:
+            self.__project.sizing_growth = g
+            self.sizingGrowthChanged.emit()
+
+    # How fast the size grows away from a point: h = h_point + (g - 1) * distance
+    sizingGrowth = Property(float, __get_sizing_growth, __set_sizing_growth,
+                            notify=sizingGrowthChanged)
+
+    def __get_point_placing(self) -> bool:
+        return self.__point_placing
+
+    def __set_point_placing(self, on: bool):
+        on = bool(on)
+        if on != self.__point_placing:
+            self.__point_placing = on
+            if self.__scene_ctrl is not None:
+                self.__scene_ctrl.set_point_mode(on)
+            self.pointPlacingChanged.emit()
+
+    # While on, a left click on the surface adds a local-size point
+    pointPlacing = Property(bool, __get_point_placing, __set_point_placing,
+                            notify=pointPlacingChanged)
+
+    def __global_edge_length(self) -> float:
+        for p in self.__schema(self.__mesher):
+            if p["name"] == "ideal_edge_length":
+                return float(p["default"])
+        return 1.0
+
+    @Slot(float, float, float, float)
+    def addSizingPoint(self, x: float, y: float, z: float, size: float):
+        """size <= 0: a quarter of the global edge length."""
+        if self.__project.surface is None:
+            return
+        if size <= 0:
+            size = self.__global_edge_length() * _NEW_POINT_SIZE_FRAC
+        self.__project.sizing_points.append(SizingPoint(np.array([x, y, z], dtype=np.float64),
+                                                        float(size)))
+        self.__keys.append(next(self.__point_keys))
+        self.__sizing_changed()
+
+    @Slot(int, float)
+    def setSizingPointSize(self, row: int, size: float):
+        pts = self.__project.sizing_points
+        if 0 <= row < len(pts) and size > 0 and size != pts[row].size:
+            pts[row].size = float(size)
+            self.__sizing_changed()
+
+    @Slot(int)
+    def removeSizingPoint(self, row: int):
+        pts = self.__project.sizing_points
+        if 0 <= row < len(pts):
+            del pts[row]
+            del self.__keys[row]
+            self.__sizing_changed()
+
+    @Slot()
+    def clearSizingPoints(self):
+        self.__project.sizing_points.clear()
+        self.__keys.clear()
+        self.__sizing_changed()
+
+    def __on_session_changed(self):
+        # New input or loaded project: other points (keys restart per session)
+        if len(self.__keys) != len(self.__project.sizing_points):
+            self.__keys = [next(self.__point_keys) for _ in self.__project.sizing_points]
+        self.__sizing_changed()
+
+    def __sizing_changed(self):
+        pts = self.__project.sizing_points
+        self.__sizing_model.set_rows([
+            {"key": k, "x": float(p.position[0]), "y": float(p.position[1]),
+             "z": float(p.position[2]), "size": float(p.size)}
+            for k, p in zip(self.__keys, pts)])
+        if self.__scene_ctrl is not None:
+            surface = self.__project.surface
+            diag = surface.bbox_diagonal() if surface is not None else 1.0
+            self.__scene_ctrl.show_sizing_points(
+                np.array([p.position for p in pts]).reshape(-1, 3),
+                np.array([p.size for p in pts]), 0.01 * diag)
+
+    def __sizing_job(self, project, bodies):
+        if not project.sizing_points:
+            return None
+        from pvp.geometry.bounding_box import bounding_box_mesh
+        if project.background is None:
+            project.background = bounding_box_mesh(project.surface.vertices)
+        faces = np.concatenate([f for _, f in bodies])
+        key = (id(project.surface), hash(faces.tobytes()),
+               hash(np.asarray(project.background.vertices).tobytes()))
+        cached = project.sizing_background if project.sizing_background_key == key else None
+        points = [SizingPoint(p.position.copy(), p.size) for p in project.sizing_points]
+        return _SizingJob(points, project.sizing_growth, project.background, cached, key)
+
+    @Slot(object, object)
+    def __on_background_built(self, background, key):
+        # GUI thread; only cache it if the input is still the same
+        if key[0] == id(self.__project.surface):
+            self.__project.sizing_background = background
+            self.__project.sizing_background_key = key
+
     def __schema(self, mesher_name: str) -> list:
         m = self.__meshers.get(mesher_name)
         if not m:
@@ -122,6 +292,7 @@ class MeshingCtrl(QObject):
             "min":     p.min_value,
             "max":     p.max_value,
             "step":    p.step,
+            "relative": p.relative_steps,
             "tooltip": p.tooltip,
         } for p in m.param_schema(bbox_diag or None)]
 
@@ -160,7 +331,9 @@ class MeshingCtrl(QObject):
         self.__meshed_surface = surface
 
         self.__thread = QThread()
-        self.__worker = _MeshingWorker(m, surface, bodies, param_dict, mode)
+        self.__worker = _MeshingWorker(m, surface, bodies, param_dict, mode,
+                                       self.__sizing_job(project, bodies))
+        self.__worker.backgroundBuilt.connect(self.__on_background_built)
         self.__worker.moveToThread(self.__thread)
 
         # Wiring — Qt manages cleanup via deleteLater so we never block GUI thread.

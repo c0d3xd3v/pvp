@@ -51,6 +51,8 @@ class PreProcCtrl(QObject):
         self.__selection_ctrl = selection_ctrl
         self.__jobs = jobs
         self.__input_stats = (None, None, None)   # (input mesh, SurfaceStats, per component)
+        self.__component_picking = False          # Input Data tab: a click toggles a component
+        self.__hover_part = -1                    # component previewed under the cursor
         self.__partition_model = RowListModel(self.PARTITION_ROLES, key="partitionId", parent=self)
         self.__component_model = RowListModel(self.COMPONENT_ROLES, key="part", parent=self)
         project.partitions.subscribe(self.__on_partitions_changed)
@@ -287,6 +289,38 @@ class PreProcCtrl(QObject):
     def setAllComponentsMeshed(self, meshed: bool):
         self.__project.meshed_components[:] = meshed
         self.__components_changed()
+
+    @Slot(bool)
+    def setComponentPickingEnabled(self, enabled: bool):
+        """While on, clicking the surface in the view toggles whether the
+        clicked component gets meshed (the Input Data tab's check boxes)."""
+        enabled = bool(enabled)
+        if enabled == self.__component_picking:
+            return
+        self.__component_picking = enabled
+        self.__scene_ctrl.set_component_hover(enabled)
+        if not enabled and self.__hover_part >= 0:
+            self.__hover_part = -1
+            self.__scene_ctrl.clear_preview()
+
+    def face_hovered(self, face_id: int):
+        """Cursor onto another surface cell (-1: off the surface): while
+        component picking is on, preview the component a click would toggle."""
+        if not self.__component_picking:
+            return
+        labels = self.__project.surface_components
+        part = int(labels[face_id]) if labels is not None and 0 <= face_id < len(labels) else -1
+        if part != self.__hover_part:
+            self.__hover_part = part
+            self.previewComponent(part)
+
+    def face_clicked(self, face_id: int):
+        """A click (not a drag) on surface cell face_id."""
+        labels = self.__project.surface_components
+        if not self.__component_picking or labels is None or not 0 <= face_id < len(labels):
+            return
+        part = int(labels[face_id])
+        self.setComponentMeshed(part, not bool(self.__project.meshed_components[part]))
 
     @Slot(int)
     def previewComponent(self, index: int):

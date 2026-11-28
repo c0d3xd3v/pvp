@@ -108,13 +108,14 @@ def face_map_per_body(surface_vertices, surface_triangles, bodies,
 
 
 def mesh_bodies(mesher, surface_vertices, surface_triangles, bodies, params,
-                mode=CONFORMING, progress=None, cancelled=lambda: False):
+                mode=CONFORMING, progress=None, cancelled=lambda: False, sizing=None):
     """Mesh the bodies [(label, surface faces)] of the input surface.
 
     Returns (MeshingResult, face map, regions): face map = input surface
     triangle per boundary triangle, regions = body label per tet (None with a
     single body, which then meshes exactly as before). `cancelled` is polled
-    between the per-body runs; a run itself is cancelled by the mesher."""
+    between the per-body runs; a run itself is cancelled by the mesher.
+    sizing: optional background mesh (vertices, tets, sizes) for every run."""
     from pvp.meshing.FTetWildMesher import MeshingCancelled
     from pvp.meshing.TetMesher import MeshingResult
     from pvp.model.mesh import Mesh
@@ -130,6 +131,8 @@ def mesh_bodies(mesher, surface_vertices, surface_triangles, bodies, params,
         p = Mesh(vertices=SV, triangles=SF[faces]).surface_only()
         return p.vertices, p.triangles.astype(np.int32)
 
+    extra = {} if sizing is None else {"sizing": sizing}
+
     def note(label):
         if progress is not None:
             progress(label, float("nan"), float("nan"), -1, -1)
@@ -144,19 +147,34 @@ def mesh_bodies(mesher, surface_vertices, surface_triangles, bodies, params,
                 def prefixed(stage, *rest, _i=i):
                     progress(f"Part {_i + 1}/{len(bodies)}: {stage}", *rest)
             V, F = part(faces)
-            r = mesher.mesh(V, F, params, progress=prefixed)
+            r = mesher.mesh(V, F, params, progress=prefixed, **extra)
             parts.append((label, r.vertices, r.triangles, r.tetrahedra))
         V, F, T, regions, tri_label = concat_meshes(parts)
         result = MeshingResult(vertices=V, triangles=F.astype(np.int32),
                                tetrahedra=T.astype(np.int32))
     else:
         V, F = part(np.concatenate([faces for _, faces in bodies]))
-        result = mesher.mesh(V, F, params, progress=progress)
+        result = mesher.mesh(V, F, params, progress=progress, **extra)
         regions = tri_label = None
         if len(bodies) > 1:
             note("Labelling bodies")
             regions = label_tets_by_winding(result.vertices, result.tetrahedra, SV, SF, bodies)
             tri_label = boundary_regions(result.tetrahedra, regions, result.triangles)
+
+    steps = int(round(float(params.get("netgen_steps", 0))))
+    if steps > 0:
+        if cancelled():
+            raise MeshingCancelled()
+        note("Improving tets (Netgen)")
+        from pvp.services import netgen_optimize
+        # Same nodes and boundary triangles; only tets and interior nodes change
+        V2, T2, R2 = netgen_optimize.optimize(
+            result.vertices, result.tetrahedra, result.triangles,
+            regions if len(bodies) > 1 else None, steps)
+        result = MeshingResult(vertices=V2, triangles=result.triangles,
+                               tetrahedra=T2.astype(np.int32))
+        if len(bodies) > 1:
+            regions = R2
 
     # Which input triangle each boundary triangle takes its partition from
     note("Transferring boundaries")

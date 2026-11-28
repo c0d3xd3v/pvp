@@ -36,6 +36,8 @@ class FTetWildMesher:
         "correcting surface": "Correcting surface…",
         "smoothing boundary": "Smoothing boundary…",
         "filtering outside":  "Filtering outside…",
+        "sizing field":       "Applying local sizes",
+        "polishing":          "Improving tets",
         "done":               "Finishing…",
     }
 
@@ -47,15 +49,24 @@ class FTetWildMesher:
         edge_default = d * _EDGE_DEFAULT_FRAC
         eps_default = d * _EPS_DEFAULT_FRAC
         return [
+            # Default 7 instead of fTetWild's 10: clearly better tets in
+            # measurements (1 % worst scaled Jacobian ~0.3 -> ~0.4) for ~1.5x the
+            # time; 6 was not measurably better, 5 took minutes.
             ParamSpec("stop_energy", "Stop Energy",
-                      default=10.0, min_value=5.0, max_value=100.0, step=1.0,
-                      tooltip="Quality target of the tet optimization. Lower = better tets, "
-                              "slower. Limited effect (capped at 80 iterations)."),
+                      default=7.0, min_value=4.0, max_value=100.0, step=1.0,
+                      tooltip="Quality target of the tet optimization (worst AMIPS energy, "
+                              "3 = regular tet). Lower = better tets, slower; the optimization "
+                              "also stops at Max. Iterations."),
+            ParamSpec("max_its", "Max. Iterations",
+                      default=80, min_value=10, max_value=500, step=10,
+                      tooltip="Iteration limit of the tet optimization. More iterations help "
+                              "when the stop energy is not reached (see the max energy while "
+                              "meshing)."),
             ParamSpec("ideal_edge_length", "Edge Length (mm)",
                       default=edge_default,
                       min_value=1e-6,
                       max_value=d,
-                      step=self._nice_step(edge_default),
+                      step=self._nice_step(edge_default), relative_steps=True,
                       tooltip="Target edge length in model units (mm). Default = 5% of the "
                               "bbox diagonal. Mainly controls the interior; at the surface, "
                               "epsilon and geometry dominate."),
@@ -63,17 +74,21 @@ class FTetWildMesher:
                       default=eps_default,
                       min_value=1e-9,
                       max_value=d * 0.05,
-                      step=self._nice_step(eps_default),
+                      step=self._nice_step(eps_default), relative_steps=True,
                       tooltip="Max. deviation of the new surface from the input, in mm. "
                               "Default = 0.02% of the bbox diagonal. Smaller = surface "
                               "detail is kept, but many more tets."),
+            ParamSpec("netgen_steps", "Netgen Steps",
+                      default=0, min_value=0, max_value=10, step=1,
+                      tooltip="Afterwards, Netgen's optimizer smooths the interior nodes "
+                              "and swaps faces (boundary, node count and element size stay). "
+                              "Takes about a second per 100k tets. 0 = off."),
         ]
 
-    def mesh(self, vertices, triangles, params, progress: ProgressFn | None = None):
-        # Import here so the app runs even if the wrapper isn't built yet
-        import pyFloatTetwildWrapper as pyftw
-        FTetWildWrapper = pyftw.FTetWildWrapper
-
+    def mesh(self, vertices, triangles, params, progress: ProgressFn | None = None,
+             sizing=None):
+        """sizing: optional (vertices, tetrahedra, sizes) background mesh in
+        model units — local target edge lengths (services/sizing.py)."""
         V = np.asarray(vertices, dtype=np.float64)
         F = np.asarray(triangles, dtype=np.int32)
         bbox_diag = float(np.linalg.norm(V.max(axis=0) - V.min(axis=0)))
@@ -83,18 +98,62 @@ class FTetWildMesher:
 
         edge_mm = float(params.get("ideal_edge_length", bbox_diag * _EDGE_DEFAULT_FRAC))
         eps_mm = float(params.get("eps", bbox_diag * _EPS_DEFAULT_FRAC))
-        w = FTetWildWrapper(
-            stop_energy=float(params.get("stop_energy", 10.0)),
-            ideal_edge_length_rel=edge_mm / bbox_diag,
-            eps_rel=eps_mm / bbox_diag,
+        w = self._wrapper(float(params.get("stop_energy", 7.0)),
+                          edge_mm / bbox_diag, eps_mm / bbox_diag, progress)
+        if hasattr(w, "setMaxIterations"):   # older wrapper builds lack these
+            w.setMaxIterations(int(round(params.get("max_its", 80))))
+            # Post-filter passes: no measurable gain in tests, so not in the UI
+            w.setPostPasses(int(round(params.get("post_passes", 0))))
+        if sizing is not None:
+            BV, BT, sizes = sizing
+            # Same transform as the input
+            w.setSizingField((np.asarray(BV, dtype=np.float64) - translation) * scale,
+                             np.asarray(BT, dtype=np.int32),
+                             np.asarray(sizes, dtype=np.float64) * scale)
+
+        tris, tets, nods = self._run(w, lambda: w.loadMeshGeometry(V_scaled, F))
+        nods_out = np.asarray(nods, dtype=np.float64) / scale + translation
+        return MeshingResult(
+            vertices=nods_out,
+            triangles=np.asarray(tris, dtype=np.int32),
+            tetrahedra=np.asarray(tets, dtype=np.int32),
         )
 
+    def mesh_embedded(self, vertices, triangles, tags, edge_length: float,
+                      progress: ProgressFn | None = None):
+        """Tetrahedralize everything inside fTetWild's box around the input
+        (no inside/outside filtering), with the input surfaces embedded.
+        tags: int >= 1 per triangle. Returns (nodes, tets, {tag: faces}) in
+        model units, faces as indices into nodes."""
+        V = np.asarray(vertices, dtype=np.float64)
+        F = np.asarray(triangles, dtype=np.int32)
+        tags = np.asarray(tags, dtype=np.int32)
+        bbox_diag = float(np.linalg.norm(V.max(axis=0) - V.min(axis=0)))
+        if bbox_diag <= 0.0:
+            raise ValueError("input surface has zero extent")
+        V_scaled, scale, translation = self._scale_to_box(V)
+        # Surface accuracy only needs to carry the field: a fraction of the
+        # edge length, not the fine default epsilon
+        w = self._wrapper(10.0, edge_length / bbox_diag, 0.1 * edge_length / bbox_diag, progress)
+        w.setDisableFiltering(True)
+        w.setSkipSimplify(True)
+        _, tets, nods = self._run(w, lambda: w.loadMeshGeometry(V_scaled, F, tags))
+        faces = {int(t): np.asarray(w.getTaggedFaces(int(t)), dtype=np.int64)
+                 for t in np.unique(tags)}
+        nods_out = np.asarray(nods, dtype=np.float64) / scale + translation
+        return nods_out, np.asarray(tets, dtype=np.int64), faces
+
+    def _wrapper(self, stop_energy, edge_rel, eps_rel, progress):
+        # Import here so the app runs even if the wrapper isn't built yet
+        import pyFloatTetwildWrapper as pyftw
+        w = pyftw.FTetWildWrapper(stop_energy=stop_energy, ideal_edge_length_rel=edge_rel,
+                                  eps_rel=eps_rel)
         if progress is not None:
             def _bridge(stage: str, it: int, total: int,
                         max_energy: float, v_num: int, t_num: int):
                 label = self._STAGE_LABEL.get(stage, stage)
-                if stage == "optimizing" and total > 0:
-                    label = f"Optimizing ({it}/{total})"
+                if stage in ("optimizing", "polishing") and total > 0:
+                    label = f"{label} ({it}/{total})"
                     frac = it / total
                 else:
                     frac = math.nan
@@ -106,13 +165,17 @@ class FTetWildMesher:
             # silently if someone runs an older build.
             if hasattr(w, "setProgressCallback"):
                 w.setProgressCallback(_bridge)
+        return w
 
+    def _run(self, w, load):
+        """load(), tetrahedralize, return (tris, tets, nodes); cancellable."""
+        import pyFloatTetwildWrapper as pyftw
         with self._cancel_lock:
             self._current_wrapper = w
         try:
-            w.loadMeshGeometry(V_scaled, F)
+            load()
             w.tetrahedralize()
-            tris, tets, nods = w.getSurfaceIndices()
+            return w.getSurfaceIndices()
         except pyftw.Cancelled:
             # fTetWild/TBB stacks are not exception-safe, so the wrapper may
             # hold half-built state. Dropping our only reference lets Python
@@ -121,13 +184,6 @@ class FTetWildMesher:
         finally:
             with self._cancel_lock:
                 self._current_wrapper = None
-
-        nods_out = np.asarray(nods, dtype=np.float64) / scale + translation
-        return MeshingResult(
-            vertices=nods_out,
-            triangles=np.asarray(tris, dtype=np.int32),
-            tetrahedra=np.asarray(tets, dtype=np.int32),
-        )
 
     def request_cancel(self) -> bool:
         """Signal the running mesh() call to abort at the next progress tick.

@@ -70,3 +70,20 @@ def test_regions_and_mesh_mode_round_trip(tmp_path, state):
     got = load_project(str(path))
     assert np.array_equal(got.volume_regions, state.volume_regions)
     assert got.mesh_mode == "per_body"
+
+
+def test_sizing_points_round_trip(tmp_path, state):
+    path = tmp_path / "z.pvp"
+    assert load_project_after_save(path, state).sizing_points is None    # optional group
+    state.sizing_points = np.array([[0.0, 0.5, 1.0], [1.0, 1.0, 0.0]])
+    state.sizing_sizes = np.array([0.05, 0.1])
+    state.sizing_growth = 1.5
+    got = load_project_after_save(path, state)
+    assert np.array_equal(got.sizing_points, state.sizing_points)
+    assert np.array_equal(got.sizing_sizes, state.sizing_sizes)
+    assert got.sizing_growth == 1.5
+
+
+def load_project_after_save(path, state):
+    save_project(str(path), state)
+    return load_project(str(path))

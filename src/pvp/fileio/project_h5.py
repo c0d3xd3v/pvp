@@ -16,6 +16,8 @@ volume mesh, mesher parameters and UI settings. Layout (format_version 1):
     /settings    attrs: normal_angle, current_partition (0 = none), next_partition_id,
                  meshed_components (bool per component, optional),
                  mesh_mode ("conforming" / "per_body", optional)
+    /sizing      (optional) points (K,3) f8, sizes (K,) f8; attrs: growth —
+                 local edge lengths at points on the surface
 """
 from dataclasses import dataclass, field
 
@@ -49,6 +51,9 @@ class ProjectState:
     mesher_name: str = ""
     mesher_params: dict = field(default_factory=dict)
     mesh_mode: str = "conforming"
+    sizing_points: np.ndarray | None = None     # (K, 3)
+    sizing_sizes: np.ndarray | None = None      # (K,)
+    sizing_growth: float = 1.3
 
     @property
     def has_volume(self) -> bool:
@@ -108,6 +113,12 @@ def save_project(path: str, state: ProjectState):
             m.create_group("params").attrs.update(
                 {k: float(v) for k, v in state.mesher_params.items()})
 
+        if state.sizing_points is not None and len(state.sizing_points):
+            sz = f.create_group("sizing")
+            _put(sz, "points", np.reshape(state.sizing_points, (-1, 3)), np.float64)
+            _put(sz, "sizes", state.sizing_sizes, np.float64)
+            sz.attrs["growth"] = float(state.sizing_growth)
+
         settings = f.create_group("settings")
         settings.attrs.update(
             normal_angle=float(state.normal_angle),
@@ -165,6 +176,11 @@ def load_project(path: str) -> ProjectState:
         if "mesher" in f:
             state.mesher_name = str(f["mesher"].attrs["name"])
             state.mesher_params = {k: float(v) for k, v in f["mesher"]["params"].attrs.items()}
+        if "sizing" in f:
+            sz = f["sizing"]
+            state.sizing_points = np.asarray(sz["points"][()], dtype=np.float64).reshape(-1, 3)
+            state.sizing_sizes = np.asarray(sz["sizes"][()], dtype=np.float64).ravel()
+            state.sizing_growth = float(sz.attrs.get("growth", 1.3))
 
         s = f["settings"].attrs
         state.normal_angle = float(s["normal_angle"])

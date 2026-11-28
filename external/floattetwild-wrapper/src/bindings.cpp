@@ -5,6 +5,7 @@
 #include <pybind11/eigen.h>
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
+#include <optional>
 #include <pybind11/iostream.h>
 
 namespace py = pybind11;
@@ -32,12 +33,32 @@ PYBIND11_MODULE(pyFloatTetwildWrapper, m)
                      py::arg("eps_rel") = 0.001
                 )
             .def(
-                "loadMeshGeometry", [](FTetWildWrapper &t, Eigen::MatrixXf &V, Eigen::MatrixXi &F)
+                "loadMeshGeometry", [](FTetWildWrapper &t, const Eigen::MatrixXd &V, const Eigen::MatrixXi &F,
+                                       std::optional<Eigen::VectorXi> tags)
                 {
-                    t.loadMeshGeometry(V, F);
+                    t.loadMeshGeometry(V, F, tags ? *tags : Eigen::VectorXi());
                 },
-                "set mesh",  py::arg("V"), py::arg("F"),
+                "set mesh; tags: optional int per triangle (>= 1 to find them again "
+                "with getTaggedFaces, 0 = no tag)",
+                py::arg("V"), py::arg("F"), py::arg("tags") = py::none(),
                 py::call_guard<py::gil_scoped_release>())
+            .def("setSizingField", &FTetWildWrapper::setSizingField,
+                 "Background tet mesh (V n x 3, T m x 4) with the target edge length "
+                 "per vertex, in input coordinates. Call before loadMeshGeometry.",
+                 py::arg("V"), py::arg("T"), py::arg("values"))
+            .def("setDisableFiltering", &FTetWildWrapper::setDisableFiltering,
+                 "Keep the tets outside the input surface.", py::arg("disable"))
+            .def("setSkipSimplify", &FTetWildWrapper::setSkipSimplify,
+                 "Skip the input surface simplification.", py::arg("skip"))
+            .def("setMaxIterations", &FTetWildWrapper::setMaxIterations,
+                 "Iteration limit of the main optimization (default 80).", py::arg("max_its"))
+            .def("setPostPasses", &FTetWildWrapper::setPostPasses,
+                 "Collapse/swap/smooth passes over the kept tets after filtering "
+                 "(boundary fixed); 0 = off.", py::arg("passes"))
+            .def("getTaggedFaces", &FTetWildWrapper::getTaggedFaces,
+                 "Tracked input surface faces with this tag, as indices into the "
+                 "nodes of the last getSurfaceIndices call.", py::arg("tag"),
+                 py::call_guard<py::gil_scoped_release>())
             .def(
                 "tetrahedralize", [](FTetWildWrapper &t)
                 {
@@ -48,7 +69,7 @@ PYBIND11_MODULE(pyFloatTetwildWrapper, m)
             .def(
                 "getSurfaceIndices", [](FTetWildWrapper &t)
                 {
-                    Eigen::MatrixXf nodes;
+                    Eigen::MatrixXd nodes;
                     Eigen::MatrixXi tris;
                     Eigen::MatrixXi tets;
                     {

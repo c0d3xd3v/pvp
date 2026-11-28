@@ -78,7 +78,12 @@ class SelectionCtrl(QObject):
         if face_id == self.__hover_cell:
             return
         self.__hover_cell = face_id
-        if face_id < 0 or not self.__active() or not self.__meshed(face_id):
+        if not self.__active():
+            # another tab owns the preview (e.g. Input Data: components);
+            # ours was cleared when picking got disabled
+            self.__hover_label = -1
+            return
+        if face_id < 0 or not self.__meshed(face_id):
             self.__hover_label = -1
             self.__scene_ctrl.clear_preview()
             return

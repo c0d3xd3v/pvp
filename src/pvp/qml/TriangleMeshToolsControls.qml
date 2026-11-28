@@ -36,8 +36,10 @@ Item {
             // Input Data / Boundaries: the input surface (picked on in
             // Boundaries); Meshing: the tet mesh once there is one
             function applyTab() {
+                PreProcCtrl.setComponentPickingEnabled(currentIndex === 0)
                 PreProcCtrl.setPickingEnabled(currentIndex === 1)
                 SceneCtrl.showVolume(currentIndex === 2)
+                if (currentIndex !== 2) MeshingCtrl.pointPlacing = false
             }
             onCurrentIndexChanged: applyTab()
             Component.onCompleted: applyTab()
@@ -209,21 +211,6 @@ Item {
                     return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
                 }
 
-                // Number.toString() flips to scientific notation around 1e-7,
-                // which the StandardNotation validator rejects. Use decimal
-                // text with roughly 4 significant digits, trailing zeros
-                // trimmed.
-                function formatParam(x) {
-                    if (x === 0 || !isFinite(x)) return "0";
-                    var abs = Math.abs(x);
-                    var mag = Math.floor(Math.log10(abs));
-                    var decimals = Math.max(0, Math.min(9, 3 - mag));
-                    var s = x.toFixed(decimals);
-                    if (s.indexOf('.') >= 0)
-                        s = s.replace(/0+$/, "").replace(/\.$/, "");
-                    return s;
-                }
-
                 Connections {
                     target: MeshingCtrl
                     function onMeshingStarted() {
@@ -248,10 +235,6 @@ Item {
                         Math.floor((Date.now() - meshingTab.startedAt) / 1000)
                 }
 
-                // "Create BG Mesh" button hidden: the current BG mesh is a
-                // visual AABB placeholder and is not yet wired as a sizing
-                // field into fTetWild. Reinstate once that pipeline lands.
-
                 // Mesher picker hidden while fTetWild is the only backend;
                 // reinstate once a second mesher ships.
 
@@ -268,27 +251,14 @@ Item {
                             ToolTip.visible: modelData.tooltip && ma.hovered
                             HoverHandler { id: ma }
                         }
-                        TextField {
+                        NumberSpin {
                             Layout.fillWidth: true
-                            text: meshingTab.formatParam(modelData.default)
-                            horizontalAlignment: TextInput.AlignRight
-                            selectByMouse: true
-                            // Force C locale so '.' is accepted as the decimal
-                            // separator everywhere. parseFloat below is C-only,
-                            // so a comma from a German locale would validate
-                            // but then parse as truncation (1,5 → 1).
-                            inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            validator: DoubleValidator {
-                                bottom: modelData.min
-                                top:    modelData.max
-                                decimals: 9
-                                notation: DoubleValidator.StandardNotation
-                                locale: "C"
-                            }
-                            onTextChanged: {
-                                var v = parseFloat(text);
-                                if (!isNaN(v)) meshingTab.paramValues[modelData.name] = v;
-                            }
+                            value: modelData.default
+                            from: modelData.min
+                            to: modelData.max
+                            stepSize: modelData.step
+                            relativeSteps: modelData.relative
+                            onValueModified: (v) => meshingTab.paramValues[modelData.name] = v
                         }
                     }
                 }
@@ -312,6 +282,91 @@ Item {
                         model: ["Conforming", "Separate"]
                         currentIndex: Math.max(0, meshingTab.meshModes.indexOf(MeshingCtrl.meshMode))
                         onActivated: (i) => MeshingCtrl.meshMode = meshingTab.meshModes[i]
+                    }
+                }
+
+                // Local sizes: points on the surface with their own edge length
+                // (services/sizing.py)
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        text: "Local sizes"
+                        font.bold: true
+                        Layout.fillWidth: true
+                    }
+                    Button {
+                        text: MeshingCtrl.pointPlacing ? "Done" : "Add points"
+                        checkable: true
+                        checked: MeshingCtrl.pointPlacing
+                        enabled: !meshingTab.meshing && PreProcCtrl.meshedComponentCount > 0
+                        onToggled: MeshingCtrl.pointPlacing = checked
+                        ToolTip.text: "Click on the surface to place a point with its own "
+                                      + "edge length; the size grows to the global edge length "
+                                      + "away from it."
+                        ToolTip.visible: hovered
+                    }
+                    Button {
+                        text: "Clear"
+                        flat: true
+                        visible: MeshingCtrl.sizingPoints.count > 0
+                        enabled: !meshingTab.meshing
+                        onClicked: MeshingCtrl.clearSizingPoints()
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: MeshingCtrl.pointPlacing
+                    wrapMode: Text.WordWrap
+                    opacity: 0.7
+                    text: "Click on the surface to add points."
+                }
+                Repeater {
+                    model: MeshingCtrl.sizingPoints
+                    delegate: RowLayout {
+                        id: pointRow
+                        required property int index
+                        required property real size
+                        Layout.fillWidth: true
+                        Label {
+                            text: "Point " + (pointRow.index + 1) + " (mm)"
+                            Layout.preferredWidth: 130
+                        }
+                        NumberSpin {
+                            Layout.fillWidth: true
+                            value: pointRow.size
+                            from: 1e-6
+                            stepSize: 0.1
+                            relativeSteps: true
+                            enabled: !meshingTab.meshing
+                            onValueModified: (v) => MeshingCtrl.setSizingPointSize(pointRow.index, v)
+                        }
+                        ToolButton {
+                            text: "✕"
+                            enabled: !meshingTab.meshing
+                            onClicked: MeshingCtrl.removeSizingPoint(pointRow.index)
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: MeshingCtrl.sizingPoints.count > 0
+                    Label {
+                        text: "Growth rate"
+                        Layout.preferredWidth: 130
+                        ToolTip.text: "How fast the edge length grows away from a point: "
+                                      + "h = h_point + (rate − 1) · distance. Smaller = "
+                                      + "wider fine region, more tets."
+                        ToolTip.visible: growthHover.hovered
+                        HoverHandler { id: growthHover }
+                    }
+                    NumberSpin {
+                        Layout.fillWidth: true
+                        value: MeshingCtrl.sizingGrowth
+                        from: 1.05
+                        to: 3
+                        stepSize: 0.05
+                        enabled: !meshingTab.meshing
+                        onValueModified: (v) => MeshingCtrl.sizingGrowth = v
                     }
                 }
 
@@ -356,6 +411,147 @@ Item {
                     onClicked: {
                         if (meshingTab.meshing) MeshingCtrl.cancelMesher()
                         else MeshingCtrl.runMesher(meshingTab.paramValues)
+                    }
+                }
+
+                // Element quality of the current tet mesh (QualityCtrl)
+                ColumnLayout {
+                    id: qualitySection
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    spacing: 6
+                    visible: QualityCtrl.available || QualityCtrl.computing
+                    readonly property var s: QualityCtrl.summary
+
+                    function fmt(x) {
+                        if (x === undefined) return "–"
+                        return Math.abs(x) >= 10 ? Number(x).toFixed(1) : Number(x).toFixed(3)
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { text: "Mesh quality"; font.bold: true; Layout.fillWidth: true }
+                        BusyIndicator {
+                            running: QualityCtrl.computing
+                            visible: QualityCtrl.computing
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                        }
+                    }
+                    ComboBox {
+                        Layout.fillWidth: true
+                        model: QualityCtrl.measures
+                        textRole: "label"
+                        currentIndex: {
+                            for (var i = 0; i < QualityCtrl.measures.length; i++)
+                                if (QualityCtrl.measures[i].name === QualityCtrl.measure) return i
+                            return 0
+                        }
+                        onActivated: (i) => QualityCtrl.measure = QualityCtrl.measures[i].name
+                    }
+
+                    // Histogram over the measure's fixed range; red bins are
+                    // beyond the "poor" limit
+                    Item {
+                        id: histo
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 64
+                        visible: QualityCtrl.available
+                        readonly property var bins: QualityCtrl.histogram
+                        Row {
+                            anchors.fill: parent
+                            spacing: 1
+                            Repeater {
+                                model: histo.bins
+                                delegate: Item {
+                                    required property var modelData
+                                    width: (histo.width - (histo.bins.length - 1)) / Math.max(histo.bins.length, 1)
+                                    height: histo.height
+                                    Rectangle {
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width
+                                        // a non-empty bin stays visible however small
+                                        height: modelData.count > 0
+                                                ? Math.max(2, modelData.fraction * parent.height) : 0
+                                        color: modelData.poor ? Material.color(Material.Red)
+                                                              : Material.accent
+                                    }
+                                    HoverHandler { id: binHover }
+                                    ToolTip.visible: binHover.hovered
+                                    ToolTip.text: modelData.lo.toFixed(2) + " … " + modelData.hi.toFixed(2)
+                                                  + ": " + modelData.count + " tets"
+                                }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: QualityCtrl.available
+                        Label {
+                            text: histo.bins.length ? histo.bins[0].lo.toFixed(0) : ""
+                            opacity: 0.7; font.pixelSize: 11
+                        }
+                        Item { Layout.fillWidth: true }
+                        Label {
+                            text: histo.bins.length ? histo.bins[histo.bins.length - 1].hi.toFixed(0) : ""
+                            opacity: 0.7; font.pixelSize: 11
+                        }
+                    }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        visible: QualityCtrl.available
+                        columns: 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Label { text: "Worst"; opacity: 0.7 }
+                        Label { text: qualitySection.fmt(qualitySection.s.worst) }
+                        Label { text: "1 % worst"; opacity: 0.7 }
+                        Label { text: qualitySection.fmt(qualitySection.s.p01) }
+                        Label { text: "Median"; opacity: 0.7 }
+                        Label { text: qualitySection.fmt(qualitySection.s.median) }
+                        Label { text: "Poor (" + (qualitySection.s.poorLimit || "") + ")"; opacity: 0.7 }
+                        Label {
+                            text: (qualitySection.s.poor !== undefined ? qualitySection.s.poor : "–")
+                                  + " of " + (qualitySection.s.tets || 0)
+                            color: qualitySection.s.poor > 0 ? Material.color(Material.Red) : Material.foreground
+                        }
+                        Label { text: "Inverted"; opacity: 0.7; visible: qualitySection.s.inverted > 0 }
+                        Label {
+                            text: qualitySection.s.inverted || 0
+                            visible: qualitySection.s.inverted > 0
+                            color: Material.color(Material.Red)
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: QualityCtrl.available
+                        CheckBox {
+                            text: "Color by quality"
+                            checked: QualityCtrl.colorByQuality
+                            onToggled: QualityCtrl.colorByQuality = checked
+                        }
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            id: worstButton
+                            text: "Show worst"
+                            checkable: true
+                            onToggled: checked ? QualityCtrl.showWorst() : QualityCtrl.clearWorst()
+                            ToolTip.text: "Draws the 10 worst tets in red and zooms to the worst. "
+                                          + "With the clip plane on, the cut moves to it."
+                            ToolTip.visible: hovered
+                            Connections {
+                                target: QualityCtrl
+                                // a new mesh or another measure: highlight is stale
+                                function onSummaryChanged() {
+                                    if (worstButton.checked) {
+                                        if (QualityCtrl.available) QualityCtrl.showWorst()
+                                        else worstButton.checked = false
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

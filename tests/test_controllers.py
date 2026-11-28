@@ -168,6 +168,43 @@ def test_components_toggle(ctrl, two_cubes):
     assert ctrl.meshedComponentCount == 0
 
 
+def test_clicking_a_face_toggles_its_component(ctrl, two_cubes):
+    V, T, F, _ = two_cubes
+    ctrl.project.start("two", Mesh(vertices=V, triangles=F))
+    ctrl.sessionChanged.emit()
+    face = int(np.flatnonzero(ctrl.project.surface_components == 1)[0])
+    meshed = lambda: [r["meshed"] for r in ctrl.componentModel.rows()]
+
+    ctrl.face_clicked(face)                     # not on the Input Data tab: nothing
+    assert meshed() == [True, True]
+    ctrl.setComponentPickingEnabled(True)
+    ctrl.face_clicked(face)
+    assert meshed() == [True, False]
+    ctrl.face_clicked(face)                     # unmeshed parts stay clickable
+    assert meshed() == [True, True]
+    ctrl.face_clicked(-1)
+    assert meshed() == [True, True]
+
+
+def test_hovering_previews_the_component(ctrl, two_cubes, monkeypatch):
+    V, T, F, _ = two_cubes
+    ctrl.project.start("two", Mesh(vertices=V, triangles=F))
+    ctrl.sessionChanged.emit()
+    labels = ctrl.project.surface_components
+    previews = []
+    monkeypatch.setattr(ctrl, "previewComponent", previews.append)
+    face0, face1 = (int(np.flatnonzero(labels == i)[0]) for i in (0, 1))
+
+    ctrl.face_hovered(face1)                    # not on the Input Data tab
+    assert previews == []
+    ctrl.setComponentPickingEnabled(True)
+    ctrl.face_hovered(face1)
+    ctrl.face_hovered(int(np.flatnonzero(labels == 1)[1]))   # same part: no new preview
+    ctrl.face_hovered(face0)
+    ctrl.face_hovered(-1)
+    assert previews == [1, 0, -1]
+
+
 def test_save_and_reopen_project(ctrl, unit_cube, tmp_path, finish_jobs):
     P, T, F = unit_cube
     ctrl.project.start("cube", Mesh(vertices=P, triangles=F))
@@ -196,3 +233,71 @@ def test_unreadable_file_keeps_the_project(ctrl, unit_cube, tmp_path, finish_job
     assert ctrl.open_file("project", str(bad))
     finish_jobs(ctrl.jobs)
     assert len(ctrl.failures) == 1 and ctrl.project.surface is surface
+
+
+def test_sizing_points_in_the_meshing_ctrl(ctrl, unit_cube, tmp_path, finish_jobs):
+    from pvp.controllers.MeshingCtrl import MeshingCtrl
+    P, T, F = unit_cube
+    meshing = MeshingCtrl(ctrl.project, ctrl, SceneCtrl(ctrl.project.partitions))
+    ctrl.project.start("cube", Mesh(vertices=P, triangles=F))
+    ctrl.sessionChanged.emit()
+    m = meshing.sizingPoints
+
+    meshing.point_picked(0.0, 0.5, 0.5)            # not placing: ignored
+    assert m.count == 0
+    meshing.pointPlacing = True
+    meshing.point_picked(0.0, 0.5, 0.5)
+    meshing.addSizingPoint(1.0, 0.5, 0.5, 0.02)
+    assert m.count == 2 and m.rows()[1]["size"] == pytest.approx(0.02)
+    assert m.rows()[0]["size"] > 0                   # default: part of the global size
+    meshing.setSizingPointSize(0, 0.05)
+    meshing.sizingGrowth = 1.0                       # clamped
+    assert meshing.sizingGrowth > 1.0
+    key = m.rows()[1]["key"]
+    meshing.removeSizingPoint(0)
+    assert [r["key"] for r in m.rows()] == [key]
+
+    # saved with the project and back after reopening
+    assert ctrl.saveProject(str(tmp_path / "s"))
+    finish_jobs(ctrl.jobs)
+    meshing.clearSizingPoints()
+    assert m.count == 0
+    assert ctrl.open_file("project", str(tmp_path / "s.pvp"))
+    finish_jobs(ctrl.jobs)
+    assert m.count == 1 and m.rows()[0]["x"] == pytest.approx(1.0)
+    assert ctrl.project.sizing_growth == meshing.sizingGrowth > 1.0
+
+
+def test_quality_ctrl_follows_the_volume(ctrl, unit_cube):
+    from types import SimpleNamespace
+    from pvp.controllers.QualityCtrl import QualityCtrl
+    P, T, F = unit_cube
+    quality = QualityCtrl(ctrl.project, ctrl, SceneCtrl(ctrl.project.partitions))
+    ctrl.project.start("cube", Mesh(vertices=P, triangles=F))
+    ctrl.sessionChanged.emit()
+    assert not quality.available and not quality.computing   # surface only
+    assert quality.histogram == [] and quality.summary == {}
+
+    ctrl.take_mesh_result(SimpleNamespace(vertices=P, triangles=F, tetrahedra=T),
+                          np.arange(len(F)))
+    assert quality.computing
+    quality.wait_idle()
+    assert quality.available and not quality.computing
+    s = quality.summary
+    assert s["tets"] == len(T) and s["inverted"] == 0
+    assert 0 < s["worst"] <= s["median"] < 90 and s["poorLimit"] == "< 5"
+    bins = quality.histogram
+    assert sum(b["count"] for b in bins) == len(T) and max(b["fraction"] for b in bins) == 1
+
+    seen = []
+    quality.summaryChanged.connect(lambda: seen.append(1))
+    quality.measure = "scaled_jacobian"
+    assert seen and quality.summary["poorLimit"] == "< 0.1"
+    quality.measure = "nonsense"                       # ignored
+    assert quality.measure == "scaled_jacobian"
+    quality.colorByQuality = True
+    quality.showWorst()                                # queues for the render thread
+
+    # the same volume again: nothing recomputed
+    ctrl.sessionChanged.emit()
+    assert not quality.computing and quality.available

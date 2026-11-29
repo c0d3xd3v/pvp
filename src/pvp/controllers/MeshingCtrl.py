@@ -5,7 +5,9 @@ import numpy as np
 from PySide6.QtCore import Property, Slot, Signal, QObject, QThread
 
 from pvp.controllers.list_models import RowListModel
+from pvp.fileio.formats import CAD_EXTS
 from pvp.meshing.FTetWildMesher import FTetWildMesher, MeshingCancelled
+from pvp.meshing.NetgenCadMesher import NetgenCadMesher
 from pvp.model.project import Project
 from pvp.services import multibody
 from pvp.services.sizing import MIN_GROWTH, SizingPoint
@@ -30,11 +32,14 @@ class _MeshingWorker(QObject):
     progress = Signal(str, float, float, int, int)
     backgroundBuilt = Signal(object, object)   # BackgroundMesh, its cache key
 
-    def __init__(self, mesher, surface, bodies, params, mode, sizing_job=None):
+    def __init__(self, mesher, surface, bodies, params, mode, sizing_job=None, cad=None):
         """surface: the input surface; bodies: [(component label, its
         triangles)] that get meshed; mode: see services/multibody.py;
-        sizing_job: local sizes (_SizingJob) or None."""
+        sizing_job: local sizes (_SizingJob) or None; cad: for a mesher on
+        the CAD geometry, (file name, file bytes, component per triangle,
+        CAD face per triangle)."""
         super().__init__()
+        self.__cad = cad
         self.__mesher = mesher
         self.__surface = surface
         self.__bodies = bodies
@@ -66,9 +71,21 @@ class _MeshingWorker(QObject):
         h = sizing.sizing_field(bg, job.points, h_global, job.growth)
         return bg.vertices, bg.tetrahedra, h
 
+    def __mesh_cad(self):
+        name, data, components, cad_faces = self.__cad
+        job = self.__sizing_job
+        points = [(p.position, p.size) for p in job.points] if job is not None else []
+        return self.__mesher.mesh_cad(
+            name, data, self.__surface.vertices, self.__surface.triangles, components,
+            cad_faces, self.__bodies, self.__params, self.__mode,
+            progress=self.progress.emit, sizing_points=points)
+
     @Slot()
     def run(self):
         try:
+            if getattr(self.__mesher, "needs_cad", False):
+                self.finished.emit(True, self.__mesh_cad())
+                return
             field = self.__sizing_field()
             result = multibody.mesh_bodies(
                 self.__mesher, self.__surface.vertices, self.__surface.triangles,
@@ -106,7 +123,7 @@ class MeshingCtrl(QObject):
         self.__point_keys = itertools.count(1)
         self.__keys: list[int] = []     # model key per sizing point (stable rows)
         self.__sizing_model = RowListModel(["key", "x", "y", "z", "size"], key="key", parent=self)
-        self.__meshers = {m.name: m for m in [FTetWildMesher()]}
+        self.__meshers = {m.name: m for m in [FTetWildMesher(), NetgenCadMesher()]}
         self.__mesher = next(iter(self.__meshers))
         self.__project = project
         self.__preproc_ctrl = preproc_ctrl
@@ -119,6 +136,8 @@ class MeshingCtrl(QObject):
         preproc_ctrl.sessionChanged.connect(self.meshModeChanged)
         preproc_ctrl.sessionChanged.connect(self.__on_session_changed)
         self.mesherChanged.connect(self.schemaChanged)
+        self.__available = self.__available_meshers()
+        self.__mesher_surface = None    # input the mesher was chosen for
 
     @Slot(float, float, float)
     def point_picked(self, x: float, y: float, z: float):
@@ -128,19 +147,37 @@ class MeshingCtrl(QObject):
 
     # --- properties ----------------------------------------------------------
 
-    @Property('QVariantList', constant=True)
+    def __has_cad(self) -> bool:
+        p = self.__project
+        return (p.surface is not None and p.surface_cad_faces is not None
+                and p.source_bytes is not None
+                and p.source_name.lower().endswith(CAD_EXTS))
+
+    def __available_meshers(self) -> list:
+        """Meshers that can mesh the current input: the CAD ones only when
+        the source file is a STEP/IGES file."""
+        return [name for name, m in self.__meshers.items()
+                if not getattr(m, "needs_cad", False) or self.__has_cad()]
+
+    @Property('QVariantList', notify=mesherChanged)
     def meshers(self) -> list:
-        return list(self.__meshers.keys())
+        return list(self.__available)
 
     def __get_mesher(self) -> str:
         return self.__mesher
 
     def __set_mesher(self, name: str):
-        if name in self.__meshers and name != self.__mesher:
+        if name in self.__available and name != self.__mesher:
             self.__mesher = name
             self.mesherChanged.emit()
 
     mesher = Property(str, __get_mesher, __set_mesher, notify=mesherChanged)
+
+    @Property(bool, notify=mesherChanged)
+    def usesSizingGrowth(self) -> bool:
+        """Whether the current mesher uses sizingGrowth (Netgen grades the
+        local sizes with its own grading parameter)."""
+        return not getattr(self.__meshers.get(self.__mesher), "needs_cad", False)
 
     @Property('QVariantList', notify=schemaChanged)
     def schema(self) -> list:
@@ -239,6 +276,19 @@ class MeshingCtrl(QObject):
         self.__sizing_changed()
 
     def __on_session_changed(self):
+        # Mesher for the new input: the one of the last run on it (project
+        # file), else Netgen on CAD input and fTetWild on triangles
+        # (only for new input: other session changes keep the user's choice)
+        available = self.__available_meshers()
+        name = self.__mesher
+        if self.__project.surface is not self.__mesher_surface or name not in available:
+            self.__mesher_surface = self.__project.surface
+            last = self.__project.mesher_name
+            cad = [n for n in available if getattr(self.__meshers[n], "needs_cad", False)]
+            name = last if last in available else cad[0] if cad else available[0]
+        if name != self.__mesher or available != self.__available:
+            self.__available, self.__mesher = available, name
+            self.mesherChanged.emit()
         # New input or loaded project: other points (keys restart per session)
         if len(self.__keys) != len(self.__project.sizing_points):
             self.__keys = [next(self.__point_keys) for _ in self.__project.sizing_points]
@@ -337,6 +387,21 @@ class MeshingCtrl(QObject):
         if mode not in multibody.MESH_MODES:
             mode = multibody.CONFORMING
 
+        cad = None
+        if getattr(m, "needs_cad", False):
+            if not self.__has_cad():
+                print("Meshing: no CAD geometry for this input")
+                return False
+            cad = (project.source_name, project.source_bytes,
+                   project.surface_components.copy(), project.surface_cad_faces.copy())
+            sizing_job = None
+            if project.sizing_points:
+                sizing_job = _SizingJob([SizingPoint(p.position.copy(), p.size)
+                                         for p in project.sizing_points],
+                                        project.sizing_growth, None, None, None)
+        else:
+            sizing_job = self.__sizing_job(project, bodies)
+
         param_dict = {k: float(v) for k, v in dict(params).items()}
         print(f"Meshing: {mesher_name} params={param_dict} bodies={len(bodies)} mode={mode}")
         project.mesher_name = mesher_name
@@ -345,8 +410,7 @@ class MeshingCtrl(QObject):
         self.__meshed_surface = surface
 
         self.__thread = QThread()
-        self.__worker = _MeshingWorker(m, surface, bodies, param_dict, mode,
-                                       self.__sizing_job(project, bodies))
+        self.__worker = _MeshingWorker(m, surface, bodies, param_dict, mode, sizing_job, cad)
         self.__worker.backgroundBuilt.connect(self.__on_background_built)
         self.__worker.moveToThread(self.__thread)
 

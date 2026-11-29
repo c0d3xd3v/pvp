@@ -282,9 +282,6 @@ Item {
                         Math.floor((Date.now() - meshingTab.startedAt) / 1000)
                 }
 
-                // Mesher picker hidden while fTetWild is the only backend;
-                // reinstate once a second mesher ships.
-
                 // --- What gets meshed and how fine -------------------------
                 Section {
                     title: "Mesh settings"
@@ -292,6 +289,37 @@ Item {
                     summary: {
                         var e = meshingTab.paramValues["ideal_edge_length"];
                         return e === undefined ? "" : "edge " + qualitySection.fmt(e) + " mm";
+                    }
+
+                    // Which mesher: shown when there is a choice (Netgen on the
+                    // CAD geometry for STEP/IGES input, fTetWild always)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: MeshingCtrl.meshers.length > 1
+                        Label {
+                            text: "Mesher"
+                            Layout.preferredWidth: meshingTab.labelWidth
+                        }
+                        ComboBox {
+                            id: mesherBox
+                            objectName: "mesherBox"
+                            Layout.fillWidth: true
+                            enabled: !meshingTab.meshing
+                            model: MeshingCtrl.meshers
+                            currentIndex: MeshingCtrl.meshers.indexOf(MeshingCtrl.mesher)
+                            onActivated: (i) => {
+                                MeshingCtrl.mesher = MeshingCtrl.meshers[i]
+                                currentIndex = Qt.binding(
+                                    () => MeshingCtrl.meshers.indexOf(MeshingCtrl.mesher))
+                            }
+                            ToolTip.text: MeshingCtrl.mesher === "Netgen (CAD)"
+                                ? "Meshes the CAD geometry itself: exact edges, element size "
+                                  + "follows the curvature. Needs clean solids."
+                                : "Rebuilds the mesh from the triangles within a tolerance: "
+                                  + "robust for broken or triangulated input."
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 600
+                        }
                     }
 
                     // Preset: fills the fields; editing a field makes it "User defined"
@@ -475,9 +503,10 @@ Item {
                             }
                         }
                     }
+                    // Netgen spreads the local sizes with its grading instead
                     RowLayout {
                         Layout.fillWidth: true
-                        visible: sizingSection.count > 0
+                        visible: sizingSection.count > 0 && MeshingCtrl.usesSizingGrowth
                         Label {
                             text: "Growth rate"
                             Layout.preferredWidth: meshingTab.labelWidth

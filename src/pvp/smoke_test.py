@@ -68,10 +68,25 @@ def _check_step():
         path = os.path.join(d, "box.step")
         occ.Box((0, 0, 0), (10, 20, 30)).WriteStep(path)
         surface, cad_faces = read_cad(path)
+        data = open(path, "rb").read()
     if len(np.unique(cad_faces)) != 6 or not np.allclose(surface.vertices.max(0), [10, 20, 30]):
         raise RuntimeError(f"STEP box read as {len(np.unique(cad_faces))} faces, "
                            f"bbox max {surface.vertices.max(0)}")
     print(f"  STEP ok: {len(surface.triangles)} triangles, 6 CAD faces")
+
+    # Netgen on the CAD geometry (volume meshing, status polling)
+    from pvp.meshing.NetgenCadMesher import NetgenCadMesher
+    m = NetgenCadMesher()
+    params = dict(m.presets(surface.bbox_diagonal())[0][2])
+    labels = np.zeros(len(surface.triangles), dtype=np.int32)
+    r, face_map, _ = m.mesh_cad("box.step", data, surface.vertices, surface.triangles, labels,
+                                cad_faces, [(0, np.arange(len(surface.triangles)))], params,
+                                progress=lambda *a: None)
+    a, b, c, d = (r.vertices[r.tetrahedra[:, i]] for i in range(4))
+    vol = np.einsum("ij,ij->i", b - a, np.cross(c - a, d - a)).sum() / 6
+    if not np.isclose(vol, 6000.0, rtol=1e-6) or len(np.unique(cad_faces[face_map])) != 6:
+        raise RuntimeError(f"Netgen CAD mesh of the box: volume {vol}")
+    print(f"  Netgen CAD ok: {len(r.tetrahedra)} tets")
 
 
 def _check_meshing_and_export():

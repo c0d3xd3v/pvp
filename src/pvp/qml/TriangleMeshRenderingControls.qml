@@ -8,7 +8,7 @@ ColumnLayout {
 
     Switch {
         id: wireframeSwitch
-        text: qsTr("show triangle outline")
+        text: qsTr("show element edges")
         display: AbstractButton.TextOnly
         Layout.fillWidth: true
         onCheckedChanged: SceneCtrl.toggleWireframe(checked)

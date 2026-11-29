@@ -301,3 +301,28 @@ def test_quality_ctrl_follows_the_volume(ctrl, unit_cube):
     # the same volume again: nothing recomputed
     ctrl.sessionChanged.emit()
     assert not quality.computing and quality.available
+
+
+def test_mesher_presets(qapp, unit_cube):
+    """Medium = the schema defaults (a fresh tab shows "Medium"); presets are
+    complete parameter sets scaled to the input surface."""
+    from pvp.controllers.MeshingCtrl import MeshingCtrl
+    from pvp.meshing.FTetWildMesher import FTetWildMesher
+    P, T, F = unit_cube
+    project = Project()
+    scene = SceneCtrl(project.partitions)
+    pre = PreProcCtrl(project, scene, SelectionCtrl(project, scene), Jobs())
+    ctrl = MeshingCtrl(project, pre, scene)
+    project.start("cube", Mesh(vertices=P * 10, triangles=F))
+    pre.sessionChanged.emit()
+
+    presets = {p["key"]: p["values"] for p in ctrl.presets}
+    assert list(presets) == ["coarse", "medium", "fine"]
+    schema = {s["name"]: s["default"] for s in ctrl.schema}
+    assert presets["medium"] == pytest.approx(schema)
+    d = project.surface.bbox_diagonal()
+    assert presets["coarse"]["ideal_edge_length"] == pytest.approx(0.1 * d)
+    assert (presets["fine"]["ideal_edge_length"] < presets["medium"]["ideal_edge_length"]
+            < presets["coarse"]["ideal_edge_length"])
+    names = {p.name for p in FTetWildMesher().param_schema(d)}
+    assert all(set(v) == names for v in presets.values())

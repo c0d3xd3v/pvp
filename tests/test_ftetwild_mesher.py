@@ -66,3 +66,31 @@ def test_touching_bodies_stay_apart(two_cube_surface, mode):
         # each contact face maps to the input triangles of its own body
         tri_label = multibody.boundary_regions(T, regions, r.triangles)
         assert np.array_equal(face_map >= len(bodies[0][1]), tri_label == 1)
+
+
+def test_run_stats_say_why_the_optimization_stopped(unit_cube):
+    P, T, F = unit_cube
+    m = FTetWildMesher()
+    if not hasattr(m._wrapper(10.0, 0.05, 1e-3, None), "getRunStats"):
+        pytest.skip("wrapper built without getRunStats")
+    coarse = {"ideal_edge_length": 0.5, "eps": 0.005}
+    (s,) = m.mesh(P, F, dict(coarse, stop_energy=100.0)).runs
+    assert s["stop_reason"] == "stop_energy" and s["max_energy"] <= 100.0
+    # an unreachable target: fTetWild refines a lot, so only two iterations
+    (s,) = m.mesh(P, F, dict(coarse, stop_energy=4.0, max_its=2)).runs
+    assert s["stop_reason"] == "max_its" and s["iterations"] == 2
+    assert s["max_iterations"] == 2 and s["stop_energy"] == 4.0
+    assert 0 < s["kept_max_energy"] <= s["max_energy"] + 1e-9
+
+
+def test_run_summary_texts():
+    base = {"iterations": 23, "max_iterations": 80, "stop_energy": 7.0,
+            "max_energy": 12.4, "kept_max_energy": 6.1}
+    summary = FTetWildMesher.run_summary
+    assert summary([]) == "" and summary([{}]) == ""
+    assert "target 7 reached after 23" in summary([dict(base, stop_reason="stop_energy")])
+    stalled = summary([dict(base, stop_reason="stalled")])
+    assert "no further improvement" in stalled and "12.4" in stalled and "6.1" in stalled
+    assert "iteration limit 80" in summary([dict(base, stop_reason="max_its")])
+    two = summary([dict(base, stop_reason="stalled"), dict(base, stop_reason="stop_energy")])
+    assert two.splitlines()[0].startswith("Part 1: ") and two.splitlines()[1].startswith("Part 2: ")

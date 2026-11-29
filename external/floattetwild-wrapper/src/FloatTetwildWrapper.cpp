@@ -128,6 +128,8 @@ public:
     double stop_energy;
     int max_its = 80;
     int post_passes = 0;
+    // Outcome of the last tetrahedralize() (see FTetWildWrapper::RunStats)
+    FTetWildWrapper::RunStats stats;
     double ideal_edge_length_rel;
     double eps_rel;
 
@@ -269,6 +271,12 @@ public:
         floatTetWild::insert_triangles(points, faces, input_tags, *mesh, is_face_inserted, *tree, false);
         emit_progress("optimizing", 0, mesh->params.max_its, true);
         floatTetWild::optimization(points, faces, input_tags, is_face_inserted, *mesh, *tree, {{1,1,1,1}});
+        stats = {};
+        stats.stop_reason = mesh->params.opt_stop_reason;
+        stats.iterations = mesh->params.opt_iterations;
+        stats.max_iterations = mesh->params.max_its;
+        stats.stop_energy = mesh->params.stop_energy;
+        stats.max_energy = mesh->get_max_energy();      // whole box, what the stop test sees
         emit_progress("correcting surface", 0, 0, true);
         floatTetWild::correct_tracked_surface_orientation(*mesh, *tree);
 
@@ -292,6 +300,7 @@ public:
                     post_optimize();
             }
         }
+        stats.kept_max_energy = mesh->get_max_energy();    // removed tets are skipped
         emit_progress("done", 0, 0, true);
     }
 
@@ -504,6 +513,10 @@ void FTetWildWrapper::setMaxIterations(int max_its) {
 
 void FTetWildWrapper::setPostPasses(int passes) {
     impl->post_passes = std::max(0, passes);
+}
+
+FTetWildWrapper::RunStats FTetWildWrapper::getRunStats() const {
+    return impl->stats;
 }
 
 Eigen::MatrixXi FTetWildWrapper::getTaggedFaces(int tag) {

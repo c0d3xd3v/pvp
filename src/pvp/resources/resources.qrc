@@ -21,6 +21,7 @@
         <file alias="MeshingStatusPanel.qml">../qml/MeshingStatusPanel.qml</file>
         <file alias="ToolbarPage.qml">../qml/ToolbarPage.qml</file>
         <file alias="NumberSpin.qml">../qml/NumberSpin.qml</file>
+        <file alias="Section.qml">../qml/Section.qml</file>
         <file alias="numberstep.js">../qml/numberstep.js</file>
         <file alias="partitioning/PartitionList.qml">../qml/partitioning/PartitionList.qml</file>
      </qresource>

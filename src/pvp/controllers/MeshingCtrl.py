@@ -97,6 +97,7 @@ class MeshingCtrl(QObject):
     meshModeChanged = Signal()
     sizingGrowthChanged = Signal()
     pointPlacingChanged = Signal()
+    runSummaryChanged = Signal()
 
     def __init__(self, project: Project, preproc_ctrl, scene_ctrl=None):
         super().__init__()
@@ -112,6 +113,7 @@ class MeshingCtrl(QObject):
         self.__thread: QThread | None = None
         self.__worker: _MeshingWorker | None = None
         self.__meshed_surface = None    # input surface of the running job
+        self.__run_summary = ""
         # Absolute-unit defaults depend on the surface, the mode on the project
         preproc_ctrl.sessionChanged.connect(self.schemaChanged)
         preproc_ctrl.sessionChanged.connect(self.meshModeChanged)
@@ -296,6 +298,18 @@ class MeshingCtrl(QObject):
             "tooltip": p.tooltip,
         } for p in m.param_schema(bbox_diag or None)]
 
+    @Property('QVariantList', notify=schemaChanged)
+    def presets(self) -> list:
+        """[{key, label, values}] of the current mesher, scaled to the input
+        surface; empty if the mesher has none."""
+        m = self.__meshers.get(self.__mesher)
+        if not hasattr(m, "presets"):
+            return []
+        surface = self.__project.surface
+        bbox_diag = surface.bbox_diagonal() if surface is not None else 0.0
+        return [{"key": k, "label": label, "values": values}
+                for k, label, values in m.presets(bbox_diag or None)]
+
     # --- running ---------------------------------------------------------------
 
     @Slot('QVariantMap', result=bool)
@@ -351,16 +365,31 @@ class MeshingCtrl(QObject):
         self.__thread.start()
         return True
 
+    @Property(str, notify=runSummaryChanged)
+    def runSummary(self) -> str:
+        """How the last successful run ended (why the optimization stopped),
+        empty if the mesher doesn't tell."""
+        return self.__run_summary
+
     @Slot(bool, object)
     def __on_worker_finished(self, success: bool, result):
         # Runs on GUI thread (worker.finished → auto-queued).
+        summary = ""
         if success and result is not None:
+            m = self.__meshers.get(self.__mesher)
+            if hasattr(m, "run_summary"):
+                summary = m.run_summary(result[0].runs)
+            if summary:
+                print(f"Meshing: {summary}")
             if self.__project.surface is self.__meshed_surface:
                 self.__preproc_ctrl.take_mesh_result(*result)
             else:   # another file was opened meanwhile
                 print("Meshing: input changed while meshing, result discarded")
                 success = False
         self.__meshed_surface = None
+        if summary != self.__run_summary:
+            self.__run_summary = summary
+            self.runSummaryChanged.emit()
         self.meshingFinished.emit(success)
         # No explicit cleanup — Qt handles it via the deleteLater chain above.
 

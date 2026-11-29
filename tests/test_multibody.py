@@ -66,8 +66,8 @@ class _FakeMesher:
             n = len(self.P)
             P = np.vstack([self.P, self.P + [0, 0, 1]]) + lo
             return MeshingResult(P, np.vstack([self.F, self.F + n]),
-                                 np.vstack([self.T, self.T + n]))
-        return MeshingResult(self.P + lo, self.F, self.T)
+                                 np.vstack([self.T, self.T + n]), runs=[{"run": self.calls}])
+        return MeshingResult(self.P + lo, self.F, self.T, runs=[{"run": self.calls}])
 
 
 @pytest.mark.parametrize("mode,calls", [(multibody.PER_BODY, 2), (multibody.CONFORMING, 1)])
@@ -84,6 +84,8 @@ def test_mesh_bodies(two_cubes, unit_cube, mode, calls):
     assert np.array_equal(face_map >= len(F) // 2, tri_label == 1)
     if mode == multibody.PER_BODY:
         assert stages[0] == "Part 1/2: tetrahedralizing"
+    # the run statistics of every mesher call reach the result
+    assert result.runs == [{"run": i + 1} for i in range(calls)]
 
 
 def test_single_body_has_no_regions(unit_cube):

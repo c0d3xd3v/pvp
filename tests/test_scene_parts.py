@@ -191,3 +191,37 @@ def test_clip_axis_and_volume_filter(unit_cube):
     f = clip.volume_filter(ug); f.Update()
     kept = f.GetOutput().GetNumberOfCells()
     assert 0 < kept < len(T)          # roughly half the tets, whole cells only
+
+
+def test_edge_switch_covers_every_mesh(unit_cube):
+    """The "show element edges" switch applies to the input surface, the tets
+    and the tet mesh boundary — also to meshes added after switching."""
+    from types import SimpleNamespace
+    from pvp.controllers.SceneCtrl import SceneCtrl
+    from pvp.visualization.vtk import vtklib as vtk
+    P, T, F = unit_cube
+    scene = SceneCtrl(Partitions())
+    renderer = vtk.vtkRenderer()
+    scene.set_vtk_item(SimpleNamespace(renderer=SimpleNamespace(renderer=renderer),
+                                       set_render_queue=lambda q: None, update=lambda: None))
+    q = scene._render_queue
+
+    def edges():
+        q.run_pending()
+        acts = renderer.GetActors()
+        acts.InitTraversal()
+        props = [acts.GetNextActor().GetProperty() for _ in range(acts.GetNumberOfItems())]
+        return {p.GetEdgeVisibility() for p in props
+                if p.GetRepresentationAsString() != "Wireframe" and p.GetOpacity() == 1.0}
+
+    scene.add_surface_geometry(P, F)
+    scene.add_volume_unstructured_mesh(P, T)
+    scene.add_volume_surface(P, F, np.arange(len(F)))
+    assert edges() == {0}                      # off by default
+    scene.toggleWireframe(True)
+    assert edges() == {1}
+    scene.add_volume_unstructured_mesh(P, T)   # a new mesh follows the switch
+    scene.add_volume_surface(P, F, np.arange(len(F)))
+    assert edges() == {1}
+    scene.toggleWireframe(False)
+    assert edges() == {0}

@@ -17,6 +17,18 @@ class MeshingCancelled(Exception):
 # before this unit change.
 _EDGE_DEFAULT_FRAC = 0.05
 _EPS_DEFAULT_FRAC = 0.0002
+_DEFAULT_STOP_ENERGY = 14.0
+
+# Presets: (key, label, edge length and epsilon as fractions of the bbox
+# diagonal, stop energy, max iterations, Netgen steps). Medium = the defaults
+# of param_schema. Coarse uses fTetWild's own epsilon (0.1 %) and a looser
+# quality target; Fine halves the edge length and epsilon and adds Netgen's
+# optimizer, which mostly helps the worst percent of the tets.
+_PRESETS = [
+    ("coarse", "Coarse", 0.10,  0.001,  20.0, 80, 0),
+    ("medium", "Medium", _EDGE_DEFAULT_FRAC, _EPS_DEFAULT_FRAC, _DEFAULT_STOP_ENERGY, 80, 0),
+    ("fine",   "Fine",   0.025, 0.0001, _DEFAULT_STOP_ENERGY, 80, 2),
+]
 
 
 class FTetWildMesher:
@@ -49,11 +61,12 @@ class FTetWildMesher:
         edge_default = d * _EDGE_DEFAULT_FRAC
         eps_default = d * _EPS_DEFAULT_FRAC
         return [
-            # Default 7 instead of fTetWild's 10: clearly better tets in
-            # measurements (1 % worst scaled Jacobian ~0.3 -> ~0.4) for ~1.5x the
-            # time; 6 was not measurably better, 5 took minutes.
+            # Default 14 (user's choice, 2026-11-29). The earlier 7 was measured
+            # while a fTetWild bug froze the refinement threshold at the first
+            # run's value; with the fix, low targets refine heavily (4 turned a
+            # unit cube into 1.4 M tets) and can drown out local sizes.
             ParamSpec("stop_energy", "Stop Energy",
-                      default=7.0, min_value=4.0, max_value=100.0, step=1.0,
+                      default=_DEFAULT_STOP_ENERGY, min_value=4.0, max_value=100.0, step=1.0,
                       tooltip="Quality target of the tet optimization (worst AMIPS energy, "
                               "3 = regular tet). Lower = better tets, slower; the optimization "
                               "also stops at Max. Iterations."),
@@ -85,6 +98,14 @@ class FTetWildMesher:
                               "Takes about a second per 100k tets. 0 = off."),
         ]
 
+    def presets(self, bbox_diagonal: float | None = None) -> list[tuple[str, str, dict]]:
+        """Complete parameter sets for the preset dropdown, scaled to the model."""
+        d = float(bbox_diagonal) if bbox_diagonal and bbox_diagonal > 0 else 1000.0
+        return [(key, label, {"stop_energy": stop, "max_its": its,
+                              "ideal_edge_length": d * edge, "eps": d * eps,
+                              "netgen_steps": netgen})
+                for key, label, edge, eps, stop, its, netgen in _PRESETS]
+
     def mesh(self, vertices, triangles, params, progress: ProgressFn | None = None,
              sizing=None):
         """sizing: optional (vertices, tetrahedra, sizes) background mesh in
@@ -98,7 +119,7 @@ class FTetWildMesher:
 
         edge_mm = float(params.get("ideal_edge_length", bbox_diag * _EDGE_DEFAULT_FRAC))
         eps_mm = float(params.get("eps", bbox_diag * _EPS_DEFAULT_FRAC))
-        w = self._wrapper(float(params.get("stop_energy", 7.0)),
+        w = self._wrapper(float(params.get("stop_energy", _DEFAULT_STOP_ENERGY)),
                           edge_mm / bbox_diag, eps_mm / bbox_diag, progress)
         if hasattr(w, "setMaxIterations"):   # older wrapper builds lack these
             w.setMaxIterations(int(round(params.get("max_its", 80))))
@@ -113,11 +134,42 @@ class FTetWildMesher:
 
         tris, tets, nods = self._run(w, lambda: w.loadMeshGeometry(V_scaled, F))
         nods_out = np.asarray(nods, dtype=np.float64) / scale + translation
+        stats = dict(w.getRunStats()) if hasattr(w, "getRunStats") else {}
         return MeshingResult(
             vertices=nods_out,
             triangles=np.asarray(tris, dtype=np.int32),
             tetrahedra=np.asarray(tets, dtype=np.int32),
+            runs=[stats] if stats else [],
         )
+
+    @staticmethod
+    def run_summary(runs: list) -> str:
+        """Why the optimization stopped, per run, for the status line.
+        fTetWild ends at the stop energy, at max iterations, or earlier when
+        the worst and mean energy stopped improving — then the settings
+        seem ignored, so say which one it was."""
+        lines = []
+        for i, s in enumerate(runs):
+            reason = s.get("stop_reason")
+            if not reason:
+                continue
+            its, target = int(s.get("iterations", 0)), float(s.get("stop_energy", 0))
+            energy = float(s.get("max_energy", math.nan))
+            if reason == "stop_energy":
+                text = f"quality target {target:g} reached after {its} iterations"
+            elif reason == "stalled":
+                text = (f"stopped after {its} iterations, no further improvement "
+                        f"(max energy {energy:.3g}, target {target:g})")
+            elif reason == "max_its":
+                text = (f"iteration limit {int(s.get('max_iterations', its))} reached "
+                        f"(max energy {energy:.3g}, target {target:g})")
+            else:
+                text = f"stopped after {its} iterations ({reason})"
+            kept = float(s.get("kept_max_energy", math.nan))
+            if math.isfinite(kept) and kept > 0:
+                text += f"; worst tet of the result {kept:.3g}"
+            lines.append((f"Part {i + 1}: " if len(runs) > 1 else "") + text)
+        return "\n".join(lines)
 
     def mesh_embedded(self, vertices, triangles, tags, edge_length: float,
                       progress: ProgressFn | None = None):

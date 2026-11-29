@@ -138,7 +138,7 @@ def mesh_bodies(mesher, surface_vertices, surface_triangles, bodies, params,
             progress(label, float("nan"), float("nan"), -1, -1)
 
     if mode == PER_BODY and len(bodies) > 1:
-        parts = []
+        parts, runs = [], []
         for i, (label, faces) in enumerate(bodies):
             if cancelled():
                 raise MeshingCancelled()
@@ -149,9 +149,10 @@ def mesh_bodies(mesher, surface_vertices, surface_triangles, bodies, params,
             V, F = part(faces)
             r = mesher.mesh(V, F, params, progress=prefixed, **extra)
             parts.append((label, r.vertices, r.triangles, r.tetrahedra))
+            runs += r.runs
         V, F, T, regions, tri_label = concat_meshes(parts)
         result = MeshingResult(vertices=V, triangles=F.astype(np.int32),
-                               tetrahedra=T.astype(np.int32))
+                               tetrahedra=T.astype(np.int32), runs=runs)
     else:
         V, F = part(np.concatenate([faces for _, faces in bodies]))
         result = mesher.mesh(V, F, params, progress=progress, **extra)
@@ -172,7 +173,7 @@ def mesh_bodies(mesher, surface_vertices, surface_triangles, bodies, params,
             result.vertices, result.tetrahedra, result.triangles,
             regions if len(bodies) > 1 else None, steps)
         result = MeshingResult(vertices=V2, triangles=result.triangles,
-                               tetrahedra=T2.astype(np.int32))
+                               tetrahedra=T2.astype(np.int32), runs=result.runs)
         if len(bodies) > 1:
             regions = R2
 

@@ -200,7 +200,7 @@ class SceneCtrl(QObject):
         prop = actor.GetProperty()
         prop.SetColor(0.4, 0.6, 1.0)
         prop.SetOpacity(1.0)
-        prop.EdgeVisibilityOn()
+        prop.SetEdgeVisibility(self.__wireframe)
         prop.SetEdgeColor(0.15, 0.25, 0.4)
         self.__role_actors["volume"] = actor
         self.__renderer().AddActor(actor)
@@ -219,6 +219,7 @@ class SceneCtrl(QObject):
                           np.zeros(len(self.__volume_face_map), dtype=np.int32))
         actor.enableEdges()
         actor.GetProperty().SetEdgeColor(0.15, 0.15, 0.15)
+        actor.GetProperty().SetEdgeVisibility(self.__wireframe)
         self.__role_actors["volume_surface"] = actor
         self.__update_volume_surface_colors()
         if self.__clip.enabled:
@@ -426,13 +427,18 @@ class SceneCtrl(QObject):
     @Slot(bool)
     @on_render_thread
     def toggleWireframe(self, toggle):
+        """Edges of every mesh shown: input surface, tets, tet mesh boundary,
+        result. Not the red worst-tet highlight or the wireframe-only helpers
+        (bounding box, sizing background)."""
         self.__wireframe = bool(toggle)
-        if self.__actor is None:
-            return
-        if self.__wireframe:
-            self.__actor.enableEdges()
-        else:
-            self.__actor.disableEdges()
+        for actor in (self.__actor, self.__result_actor):
+            if actor is not None:
+                actor.enableEdges() if self.__wireframe else actor.disableEdges()
+        for role in ("volume", "volume_surface"):
+            actor = self.__role_actors.get(role)
+            # "volume" without tets is a wireframe-only actor (add_volume_geometry)
+            if actor is not None and actor.GetProperty().GetRepresentationAsString() != "Wireframe":
+                actor.GetProperty().SetEdgeVisibility(self.__wireframe)
 
     # --- results ---------------------------------------------------------
 
@@ -443,6 +449,8 @@ class SceneCtrl(QObject):
             self.__partition_view.detach()
             self.__result_actor = ResultActor()
             self.__result_actor.setDataset(self.__polydata)
+            if self.__wireframe:
+                self.__result_actor.enableEdges()
             if self.__clip.enabled:
                 self.__result_actor.GetMapper().AddClippingPlane(self.__clip.plane)
             self.__renderer().AddActor(self.__result_actor)

@@ -55,6 +55,21 @@ PYBIND11_MODULE(pyFloatTetwildWrapper, m)
             .def("setPostPasses", &FTetWildWrapper::setPostPasses,
                  "Collapse/swap/smooth passes over the kept tets after filtering "
                  "(boundary fixed); 0 = off.", py::arg("passes"))
+            .def("getRunStats", [](const FTetWildWrapper &t)
+                {
+                    auto s = t.getRunStats();
+                    py::dict d;
+                    d["stop_reason"] = s.stop_reason;
+                    d["iterations"] = s.iterations;
+                    d["max_iterations"] = s.max_iterations;
+                    d["stop_energy"] = s.stop_energy;
+                    d["max_energy"] = s.max_energy;
+                    d["kept_max_energy"] = s.kept_max_energy;
+                    return d;
+                },
+                "How the last tetrahedralize went: stop_reason ('stop_energy', "
+                "'stalled', 'max_its', 'stop_p'), iterations, max_iterations, "
+                "stop_energy, max_energy (whole box), kept_max_energy (result).")
             .def("getTaggedFaces", &FTetWildWrapper::getTaggedFaces,
                  "Tracked input surface faces with this tag, as indices into the "
                  "nodes of the last getSurfaceIndices call.", py::arg("tag"),

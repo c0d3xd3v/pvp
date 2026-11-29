@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 import numpy as np
 
@@ -20,6 +20,9 @@ class MeshingResult:
     vertices: np.ndarray    # (N, 3) float
     triangles: np.ndarray   # (M, 3) int — outer surface
     tetrahedra: np.ndarray  # (K, 4) int
+    # How each mesher run went (one per body when meshed separately);
+    # mesher-specific dicts, see FTetWildMesher.run_summary
+    runs: list = field(default_factory=list)
 
 
 # Progress callback: (stage_label, fraction, max_energy, v_num, t_num).
@@ -41,3 +44,6 @@ class TetMesher(Protocol):
     def mesh(self, vertices: np.ndarray, triangles: np.ndarray,
              params: dict,
              progress: Optional[ProgressFn] = None) -> MeshingResult: ...
+
+    # Optional: presets(bbox_diagonal) -> [(key, label, {param: value})],
+    # complete parameter sets for the meshing tab's preset dropdown

@@ -183,12 +183,22 @@ Item {
             // Tab 3: BG mesh + Mesher
             ColumnLayout {
                 id: meshingTab
+                objectName: "meshingTab"
                 spacing: 8
 
                 // Defaults refresh when another surface is loaded (absolute
                 // units depend on its size)
                 readonly property var schema: MeshingCtrl.schema
+                // Coarse / Medium / Fine, scaled to the model (MeshingCtrl.presets)
+                readonly property var presets: MeshingCtrl.presets
+                // Always reassigned as a whole (setParam), so bindings follow
                 property var paramValues: ({})
+                // Preset the values match (-1: user defined) and whether the
+                // parameter fields are shown
+                readonly property int presetIndex: matchPreset(paramValues, presets)
+                property bool showParams: false
+                // label column of all rows, so the fields line up across cards
+                readonly property int labelWidth: 110
                 // How several checked parts are meshed (services/multibody.py)
                 readonly property var meshModes: ["conforming", "per_body"]
                 readonly property bool meshing: MeshingCtrl.running
@@ -197,13 +207,46 @@ Item {
                 property double startedAt: 0
                 property int elapsedSec: 0
 
+                // Defaults: the last run's parameters, else the mesher's
                 function resetParams() {
                     var pv = {};
                     for (var i = 0; i < schema.length; i++) pv[schema[i].name] = schema[i].default;
                     paramValues = pv;
+                    // MeshingCtrl.presets directly: our `presets` may not have
+                    // followed the same schemaChanged yet
+                    showParams = MeshingCtrl.presets.length === 0
+                                 || matchPreset(pv, MeshingCtrl.presets) < 0
                 }
                 onSchemaChanged: resetParams()
                 Component.onCompleted: resetParams()
+
+                function setParam(name, v) {
+                    var pv = Object.assign({}, paramValues);
+                    pv[name] = v;
+                    paramValues = pv;
+                }
+
+                function applyPreset(i) {
+                    paramValues = Object.assign({}, paramValues, presets[i].values);
+                }
+
+                // The fields show 4 significant digits, and leaving a field
+                // commits what it shows: compare with that tolerance
+                function matchPreset(pv, list) {
+                    for (var i = 0; i < list.length; i++) {
+                        var vals = list[i].values, same = true;
+                        for (var k in vals) {
+                            var a = pv[k], b = vals[k];
+                            if (a === undefined
+                                    || Math.abs(a - b) > 1e-3 * Math.max(Math.abs(a), Math.abs(b), 1e-12)) {
+                                same = false;
+                                break;
+                            }
+                        }
+                        if (same) return i;
+                    }
+                    return -1;
+                }
 
                 function formatElapsed(sec) {
                     var m = Math.floor(sec / 60);
@@ -220,7 +263,11 @@ Item {
                         meshingTab.elapsedSec = 0
                     }
                     function onMeshingFinished(success) {
-                        meshingTab.stageLabel = success ? "Done" : "Cancelled / failed"
+                        // why the optimization stopped: the stop energy, the
+                        // iteration limit, or no further improvement
+                        meshingTab.stageLabel = !success ? "Cancelled / failed"
+                            : MeshingCtrl.runSummary !== "" ? "Done: " + MeshingCtrl.runSummary
+                            : "Done"
                         meshingTab.stageFraction = success ? 1.0 : NaN
                     }
                     function onProgressChanged(stage, fraction, maxEnergy, vNum, tNum) {
@@ -238,206 +285,303 @@ Item {
                 // Mesher picker hidden while fTetWild is the only backend;
                 // reinstate once a second mesher ships.
 
-                Repeater {
-                    model: meshingTab.schema
-                    delegate: RowLayout {
-                        required property var modelData
+                // --- What gets meshed and how fine -------------------------
+                Section {
+                    title: "Mesh settings"
+                    collapsible: false
+                    summary: {
+                        var e = meshingTab.paramValues["ideal_edge_length"];
+                        return e === undefined ? "" : "edge " + qualitySection.fmt(e) + " mm";
+                    }
+
+                    // Preset: fills the fields; editing a field makes it "User defined"
+                    RowLayout {
                         Layout.fillWidth: true
+                        visible: meshingTab.presets.length > 0
                         Label {
-                            text: modelData.label
-                            Layout.preferredWidth: 130
-                            elide: Text.ElideRight
-                            ToolTip.text: modelData.tooltip || ""
-                            ToolTip.visible: modelData.tooltip && ma.hovered
-                            HoverHandler { id: ma }
+                            text: "Preset"
+                            Layout.preferredWidth: meshingTab.labelWidth
+                        }
+                        ComboBox {
+                            id: presetBox
+                            objectName: "presetBox"
+                            Layout.fillWidth: true
+                            enabled: !meshingTab.meshing
+                            model: meshingTab.presets.map(p => p.label).concat(["User defined"])
+                            currentIndex: meshingTab.presetIndex < 0 ? meshingTab.presets.length
+                                                                     : meshingTab.presetIndex
+                            onActivated: (i) => {
+                                if (i < meshingTab.presets.length)
+                                    meshingTab.applyPreset(i)
+                                else
+                                    meshingTab.showParams = true
+                                // activating replaced the binding with a fixed index
+                                currentIndex = Qt.binding(() => meshingTab.presetIndex < 0
+                                    ? meshingTab.presets.length : meshingTab.presetIndex)
+                            }
+                        }
+                    }
+
+                    // The individual parameters, folded away behind the preset
+                    ItemDelegate {
+                        Layout.fillWidth: true
+                        visible: meshingTab.presets.length > 0
+                        leftPadding: 0
+                        topPadding: 4
+                        bottomPadding: 4
+                        text: (meshingTab.showParams ? "▾  " : "▸  ") + "Parameters"
+                        font.pixelSize: 13
+                        onClicked: meshingTab.showParams = !meshingTab.showParams
+                    }
+
+                    Repeater {
+                        model: meshingTab.schema
+                        delegate: RowLayout {
+                            id: paramRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            visible: meshingTab.showParams
+                            // a preset (or reset) replaced the values: show them;
+                            // NumberSpin sets `value` itself on edits, which
+                            // would break a plain binding
+                            Connections {
+                                target: meshingTab
+                                function onParamValuesChanged() {
+                                    var v = meshingTab.paramValues[paramRow.modelData.name];
+                                    if (v !== undefined) paramSpin.value = v;
+                                }
+                            }
+                            Label {
+                                text: modelData.label
+                                Layout.preferredWidth: meshingTab.labelWidth
+                                elide: Text.ElideRight
+                                opacity: 0.85
+                                ToolTip.text: modelData.tooltip || ""
+                                ToolTip.visible: modelData.tooltip && ma.hovered
+                                HoverHandler { id: ma }
+                            }
+                            NumberSpin {
+                                id: paramSpin
+                                objectName: "param_" + modelData.name
+                                Layout.fillWidth: true
+                                value: meshingTab.paramValues[modelData.name] ?? modelData.default
+                                from: modelData.min
+                                to: modelData.max
+                                stepSize: modelData.step
+                                relativeSteps: modelData.relative
+                                enabled: !meshingTab.meshing
+                                onValueModified: (v) => meshingTab.setParam(modelData.name, v)
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: PreProcCtrl.meshedComponentCount > 1
+                        Label {
+                            text: "Parts"
+                            Layout.preferredWidth: meshingTab.labelWidth
+                            ToolTip.text: "Conforming: one mesh, shared nodes on contact faces, "
+                                          + "one element set per part.\nSeparate: each part meshed "
+                                          + "on its own, duplicate nodes on contact faces "
+                                          + "(couple them in the solver, e.g. *TIE)."
+                            ToolTip.visible: modeHover.hovered
+                            HoverHandler { id: modeHover }
+                        }
+                        ComboBox {
+                            Layout.fillWidth: true
+                            enabled: !meshingTab.meshing
+                            model: ["Conforming", "Separate"]
+                            currentIndex: Math.max(0, meshingTab.meshModes.indexOf(MeshingCtrl.meshMode))
+                            onActivated: (i) => MeshingCtrl.meshMode = meshingTab.meshModes[i]
+                        }
+                    }
+                }
+
+                // --- Local sizes: points on the surface with their own edge
+                // length (services/sizing.py) ------------------------------
+                Section {
+                    id: sizingSection
+                    objectName: "sizingSection"
+                    title: "Local sizes"
+                    readonly property int count: MeshingCtrl.sizingPoints.count
+                    summary: count === 0 ? "none" : count + (count === 1 ? " point" : " points")
+                    // folded while unused; opens when points appear
+                    expanded: count > 0 || MeshingCtrl.pointPlacing
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: sizingSection.count === 0 && !MeshingCtrl.pointPlacing
+                        wrapMode: Text.WordWrap
+                        opacity: 0.7
+                        font.pixelSize: 12
+                        text: "A finer mesh around points on the surface; the edge length "
+                              + "grows back to the global one away from them."
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Button {
+                            text: MeshingCtrl.pointPlacing ? "Done" : "Add points"
+                            checkable: true
+                            checked: MeshingCtrl.pointPlacing
+                            enabled: !meshingTab.meshing && PreProcCtrl.meshedComponentCount > 0
+                            onToggled: MeshingCtrl.pointPlacing = checked
+                            ToolTip.text: "Click on the surface to place a point with its own "
+                                          + "edge length."
+                            ToolTip.visible: hovered
+                        }
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            text: "Clear"
+                            flat: true
+                            visible: sizingSection.count > 0
+                            enabled: !meshingTab.meshing
+                            onClicked: MeshingCtrl.clearSizingPoints()
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: MeshingCtrl.pointPlacing
+                        wrapMode: Text.WordWrap
+                        opacity: 0.7
+                        font.pixelSize: 12
+                        text: "Click on the surface to add points."
+                    }
+                    Repeater {
+                        model: MeshingCtrl.sizingPoints
+                        delegate: RowLayout {
+                            id: pointRow
+                            required property int index
+                            required property real size
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Point " + (pointRow.index + 1) + " (mm)"
+                                Layout.preferredWidth: meshingTab.labelWidth
+                                opacity: 0.85
+                            }
+                            NumberSpin {
+                                Layout.fillWidth: true
+                                value: pointRow.size
+                                from: 1e-6
+                                stepSize: 0.1
+                                relativeSteps: true
+                                enabled: !meshingTab.meshing
+                                onValueModified: (v) => MeshingCtrl.setSizingPointSize(pointRow.index, v)
+                            }
+                            ToolButton {
+                                text: "✕"
+                                enabled: !meshingTab.meshing
+                                onClicked: MeshingCtrl.removeSizingPoint(pointRow.index)
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: sizingSection.count > 0
+                        Label {
+                            text: "Growth rate"
+                            Layout.preferredWidth: meshingTab.labelWidth
+                            opacity: 0.85
+                            ToolTip.text: "How fast the edge length grows away from a point: "
+                                          + "h = h_point + (rate − 1) · distance. Smaller = "
+                                          + "wider fine region, more tets."
+                            ToolTip.visible: growthHover.hovered
+                            HoverHandler { id: growthHover }
                         }
                         NumberSpin {
                             Layout.fillWidth: true
-                            value: modelData.default
-                            from: modelData.min
-                            to: modelData.max
-                            stepSize: modelData.step
-                            relativeSteps: modelData.relative
-                            onValueModified: (v) => meshingTab.paramValues[modelData.name] = v
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: PreProcCtrl.meshedComponentCount > 1
-                    Label {
-                        text: "Parts"
-                        Layout.preferredWidth: 130
-                        ToolTip.text: "Conforming: one mesh, shared nodes on contact faces, "
-                                      + "one element set per part.\nSeparate: each part meshed "
-                                      + "on its own, duplicate nodes on contact faces "
-                                      + "(couple them in the solver, e.g. *TIE)."
-                        ToolTip.visible: modeHover.hovered
-                        HoverHandler { id: modeHover }
-                    }
-                    ComboBox {
-                        Layout.fillWidth: true
-                        enabled: !meshingTab.meshing
-                        model: ["Conforming", "Separate"]
-                        currentIndex: Math.max(0, meshingTab.meshModes.indexOf(MeshingCtrl.meshMode))
-                        onActivated: (i) => MeshingCtrl.meshMode = meshingTab.meshModes[i]
-                    }
-                }
-
-                // Local sizes: points on the surface with their own edge length
-                // (services/sizing.py)
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label {
-                        text: "Local sizes"
-                        font.bold: true
-                        Layout.fillWidth: true
-                    }
-                    Button {
-                        text: MeshingCtrl.pointPlacing ? "Done" : "Add points"
-                        checkable: true
-                        checked: MeshingCtrl.pointPlacing
-                        enabled: !meshingTab.meshing && PreProcCtrl.meshedComponentCount > 0
-                        onToggled: MeshingCtrl.pointPlacing = checked
-                        ToolTip.text: "Click on the surface to place a point with its own "
-                                      + "edge length; the size grows to the global edge length "
-                                      + "away from it."
-                        ToolTip.visible: hovered
-                    }
-                    Button {
-                        text: "Clear"
-                        flat: true
-                        visible: MeshingCtrl.sizingPoints.count > 0
-                        enabled: !meshingTab.meshing
-                        onClicked: MeshingCtrl.clearSizingPoints()
-                    }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: MeshingCtrl.pointPlacing
-                    wrapMode: Text.WordWrap
-                    opacity: 0.7
-                    text: "Click on the surface to add points."
-                }
-                Repeater {
-                    model: MeshingCtrl.sizingPoints
-                    delegate: RowLayout {
-                        id: pointRow
-                        required property int index
-                        required property real size
-                        Layout.fillWidth: true
-                        Label {
-                            text: "Point " + (pointRow.index + 1) + " (mm)"
-                            Layout.preferredWidth: 130
-                        }
-                        NumberSpin {
-                            Layout.fillWidth: true
-                            value: pointRow.size
-                            from: 1e-6
-                            stepSize: 0.1
-                            relativeSteps: true
+                            value: MeshingCtrl.sizingGrowth
+                            from: 1.05
+                            to: 3
+                            stepSize: 0.05
                             enabled: !meshingTab.meshing
-                            onValueModified: (v) => MeshingCtrl.setSizingPointSize(pointRow.index, v)
+                            onValueModified: (v) => MeshingCtrl.sizingGrowth = v
                         }
-                        ToolButton {
-                            text: "✕"
-                            enabled: !meshingTab.meshing
-                            onClicked: MeshingCtrl.removeSizingPoint(pointRow.index)
-                        }
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: MeshingCtrl.sizingPoints.count > 0
-                    Label {
-                        text: "Growth rate"
-                        Layout.preferredWidth: 130
-                        ToolTip.text: "How fast the edge length grows away from a point: "
-                                      + "h = h_point + (rate − 1) · distance. Smaller = "
-                                      + "wider fine region, more tets."
-                        ToolTip.visible: growthHover.hovered
-                        HoverHandler { id: growthHover }
-                    }
-                    NumberSpin {
-                        Layout.fillWidth: true
-                        value: MeshingCtrl.sizingGrowth
-                        from: 1.05
-                        to: 3
-                        stepSize: 0.05
-                        enabled: !meshingTab.meshing
-                        onValueModified: (v) => MeshingCtrl.sizingGrowth = v
                     }
                 }
 
-                // Status row — appears whenever we have something to show
-                RowLayout {
+                // --- Run, with progress and how it ended --------------------
+                ColumnLayout {
                     Layout.fillWidth: true
-                    visible: meshingTab.meshing || meshingTab.stageLabel !== ""
-                    spacing: 6
-                    BusyIndicator {
-                        running: meshingTab.meshing
+                    Layout.topMargin: 4
+                    spacing: 4
+
+                    Button {
+                        text: meshingTab.meshing ? "Cancel" : "Run"
+                        Layout.fillWidth: true
+                        enabled: meshingTab.meshing
+                                 || (PreProcCtrl.meshedComponentCount > 0 && MeshingCtrl.mesher !== "")
+                        // the main action: accent colored, with dark text (Material's
+                        // `highlighted` forces white text, hard to read on the
+                        // light accent); red while it cancels
+                        Material.background: meshingTab.meshing
+                                             ? Material.color(Material.Red, Material.Shade700)
+                                             : Material.accent
+                        Material.foreground: meshingTab.meshing ? "white" : "#1e1e1e"
+                        onClicked: {
+                            if (meshingTab.meshing) MeshingCtrl.cancelMesher()
+                            else MeshingCtrl.runMesher(meshingTab.paramValues)
+                        }
+                    }
+                    ProgressBar {
+                        Layout.fillWidth: true
                         visible: meshingTab.meshing
+                        from: 0; to: 1
+                        indeterminate: isNaN(meshingTab.stageFraction)
+                        value: isNaN(meshingTab.stageFraction) ? 0 : meshingTab.stageFraction
+                    }
+                    // Status: the stage while meshing, the outcome after
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: meshingTab.meshing || meshingTab.stageLabel !== ""
+                        spacing: 6
+                        BusyIndicator {
+                            running: meshingTab.meshing
+                            visible: meshingTab.meshing
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            // one line while it changes, the whole summary after
+                            elide: meshingTab.meshing ? Text.ElideRight : Text.ElideNone
+                            wrapMode: meshingTab.meshing ? Text.NoWrap : Text.WordWrap
+                            opacity: meshingTab.meshing ? 1.0 : 0.75
+                            font.pixelSize: 12
+                            text: meshingTab.stageLabel
+                        }
+                        Label {
+                            visible: meshingTab.meshing
+                            opacity: 0.7
+                            font.pixelSize: 12
+                            text: "⧗ " + meshingTab.formatElapsed(meshingTab.elapsedSec)
+                        }
+                    }
+                }
+
+                // --- Element quality of the current tet mesh (QualityCtrl) --
+                Section {
+                    id: qualitySection
+                    title: "Mesh quality"
+                    Layout.topMargin: 4
+                    visible: QualityCtrl.available || QualityCtrl.computing
+                    readonly property var s: QualityCtrl.summary
+                    summary: !QualityCtrl.available ? ""
+                             : "worst " + fmt(s.worst)
+                               + (s.poor > 0 ? " · " + s.poor + " poor" : "")
+                               + (s.inverted > 0 ? " · " + s.inverted + " inverted" : "")
+                    headerItems: BusyIndicator {
+                        running: QualityCtrl.computing
+                        visible: QualityCtrl.computing
                         Layout.preferredWidth: 18
                         Layout.preferredHeight: 18
                     }
-                    Label {
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                        text: meshingTab.stageLabel
-                    }
-                    Label {
-                        visible: meshingTab.meshing
-                        opacity: 0.7
-                        text: "⧗ " + meshingTab.formatElapsed(meshingTab.elapsedSec)
-                    }
-                }
-                ProgressBar {
-                    Layout.fillWidth: true
-                    visible: meshingTab.meshing || meshingTab.stageFraction === 1.0
-                    from: 0; to: 1
-                    indeterminate: isNaN(meshingTab.stageFraction)
-                    value: isNaN(meshingTab.stageFraction) ? 0 : meshingTab.stageFraction
-                }
-
-                Button {
-                    text: meshingTab.meshing ? "Cancel" : "Run"
-                    Layout.fillWidth: true
-                    enabled: meshingTab.meshing
-                             || (PreProcCtrl.meshedComponentCount > 0 && MeshingCtrl.mesher !== "")
-                    Material.background: meshingTab.meshing
-                                         ? Material.color(Material.Red, Material.Shade700)
-                                         : undefined
-                    onClicked: {
-                        if (meshingTab.meshing) MeshingCtrl.cancelMesher()
-                        else MeshingCtrl.runMesher(meshingTab.paramValues)
-                    }
-                }
-
-                // Element quality of the current tet mesh (QualityCtrl)
-                ColumnLayout {
-                    id: qualitySection
-                    Layout.fillWidth: true
-                    Layout.topMargin: 8
-                    spacing: 6
-                    visible: QualityCtrl.available || QualityCtrl.computing
-                    readonly property var s: QualityCtrl.summary
 
                     function fmt(x) {
                         if (x === undefined) return "–"
                         return Math.abs(x) >= 10 ? Number(x).toFixed(1) : Number(x).toFixed(3)
                     }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Label { text: "Mesh quality"; font.bold: true; Layout.fillWidth: true }
-                        BusyIndicator {
-                            running: QualityCtrl.computing
-                            visible: QualityCtrl.computing
-                            Layout.preferredWidth: 18
-                            Layout.preferredHeight: 18
-                        }
-                    }
                     ComboBox {
                         Layout.fillWidth: true
                         model: QualityCtrl.measures
@@ -486,15 +630,16 @@ Item {
                     }
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.topMargin: -4
                         visible: QualityCtrl.available
                         Label {
                             text: histo.bins.length ? histo.bins[0].lo.toFixed(0) : ""
-                            opacity: 0.7; font.pixelSize: 11
+                            opacity: 0.6; font.pixelSize: 11
                         }
                         Item { Layout.fillWidth: true }
                         Label {
                             text: histo.bins.length ? histo.bins[histo.bins.length - 1].hi.toFixed(0) : ""
-                            opacity: 0.7; font.pixelSize: 11
+                            opacity: 0.6; font.pixelSize: 11
                         }
                     }
 
@@ -504,7 +649,7 @@ Item {
                         columns: 2
                         columnSpacing: 12
                         rowSpacing: 2
-                        Label { text: "Worst"; opacity: 0.7 }
+                        Label { text: "Worst"; opacity: 0.7; Layout.preferredWidth: meshingTab.labelWidth }
                         Label { text: qualitySection.fmt(qualitySection.s.worst) }
                         Label { text: "1 % worst"; opacity: 0.7 }
                         Label { text: qualitySection.fmt(qualitySection.s.p01) }

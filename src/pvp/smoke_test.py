@@ -1,7 +1,8 @@
 """`pvp --smoke-test`: checks without a window that a (packaged) build is
 complete — Qt/QML incl. Material style, VTK, Netgen/NGSolve, libigl and the
-fTetWild module — by compiling all QML files, meshing a small cube and
-round-tripping it through the .vol export. Exit code 0 = OK.
+fTetWild module — by compiling all QML files, reading a STEP file
+(OpenCascade), meshing a small cube and round-tripping it through the .vol
+export. Exit code 0 = OK.
 """
 import os
 import sys
@@ -13,7 +14,7 @@ QML_FILES = [
     "main.qml", "SidePage.qml", "ToolbarPage.qml", "ExportDialog.qml",
     "OpenMeshFileDialog.qml", "SolutionControl.qml",
     "TriangleMeshRenderingControls.qml", "TriangleMeshToolsControls.qml",
-    "MeshingStatusPanel.qml", "NumberSpin.qml",
+    "MeshingStatusPanel.qml", "NumberSpin.qml", "Section.qml",
     "partitioning/PartitionList.qml",
 ]
 
@@ -57,6 +58,22 @@ def _check_qml():
         print(f"  qml ok: {name}")
 
 
+def _check_step():
+    # netgen loads the OpenCascade libraries lazily: only reading a CAD file
+    # shows whether the bundle has them (packaging/rthook_netgen.py)
+    import numpy as np
+    import netgen.occ as occ
+    from pvp.fileio.readers import read_cad
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "box.step")
+        occ.Box((0, 0, 0), (10, 20, 30)).WriteStep(path)
+        surface, cad_faces = read_cad(path)
+    if len(np.unique(cad_faces)) != 6 or not np.allclose(surface.vertices.max(0), [10, 20, 30]):
+        raise RuntimeError(f"STEP box read as {len(np.unique(cad_faces))} faces, "
+                           f"bbox max {surface.vertices.max(0)}")
+    print(f"  STEP ok: {len(surface.triangles)} triangles, 6 CAD faces")
+
+
 def _check_meshing_and_export():
     import numpy as np
     import ngsolve
@@ -90,6 +107,7 @@ def run() -> int:
     try:
         _check_vtk()
         _check_qml()
+        _check_step()
         _check_meshing_and_export()
     except Exception:
         traceback.print_exc()

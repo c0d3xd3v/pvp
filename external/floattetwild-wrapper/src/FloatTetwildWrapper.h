@@ -67,6 +67,20 @@ public:
     // the worst energy is below stop_energy. The boundary of the kept mesh
     // stays fixed. 0 = off.
     void setPostPasses(int passes);
+    // How the last tetrahedralize() went.
+    struct RunStats {
+        // Why the main optimization stopped: "stop_energy" (target reached),
+        // "stalled" (no improvement over the last iterations, fTetWild stops
+        // then regardless of max iterations), "max_its", "stop_p"; empty
+        // before a run
+        std::string stop_reason;
+        int iterations = 0;
+        int max_iterations = 0;
+        double stop_energy = 0;
+        double max_energy = 0;          // worst tet of fTetWild's whole box after optimization
+        double kept_max_energy = 0;     // worst tet of the result (after filtering)
+    };
+    RunStats getRunStats() const;
     // Faces of the tracked input surface with this tag, as indices into the
     // nodes returned by the last getSurfaceIndices call (each face once).
     Eigen::MatrixXi getTaggedFaces(int tag);

@@ -142,7 +142,8 @@ class PreProcCtrl(QObject):
         self.__scene_ctrl.add_surface_geometry(p.surface.vertices, p.surface.triangles)
         self.__selection_ctrl.set_picking_enabled(True)
         if graph is None:
-            graph = TriangleMeshGraph(p.surface.vertices, p.surface.triangles, p.normal_angle)
+            graph = TriangleMeshGraph(p.surface.vertices, p.surface.triangles, p.normal_angle,
+                                      p.surface_cad_faces)
         self.__selection_ctrl.load_geometry(graph)
         self.__show_unmeshed()
         if p.volume is not None:
@@ -156,12 +157,16 @@ class PreProcCtrl(QObject):
 
     # --- opening files / meshing result ------------------------------------
 
-    def open_file(self, kind: str, file_path: str, scale: float = 1.0, on_loaded=None) -> bool:
-        """Load a surface/volume/project file in the background; on success
+    def open_file(self, kind: str, file_path: str, scale: float = 1.0, on_loaded=None,
+                  curvature_safety: float | None = None) -> bool:
+        """Load a surface/CAD/volume/project file in the background; on success
         it replaces the project and on_loaded() runs (GUI thread). The
-        current project stays untouched if reading fails."""
+        current project stays untouched if reading fails. scale: STL/OBJ unit
+        to mm; curvature_safety: STEP/IGES accuracy (None = default)."""
         readers = {
             "surface": lambda: project_ops.read_surface_project(file_path, scale),
+            "cad":     lambda: project_ops.read_cad_project(file_path, *(
+                [curvature_safety] if curvature_safety else [])),
             "volume":  lambda: project_ops.read_volume_project(file_path),
             "project": lambda: project_ops.read_project_file(file_path),
         }
@@ -171,7 +176,8 @@ class PreProcCtrl(QObject):
             project = read()
             s = project.surface
             # the slow parts of showing it, done here as well
-            return project, TriangleMeshGraph(s.vertices, s.triangles, project.normal_angle), \
+            return project, TriangleMeshGraph(s.vertices, s.triangles, project.normal_angle,
+                                              project.surface_cad_faces), \
                 _input_stats(project)
 
         def done(result):

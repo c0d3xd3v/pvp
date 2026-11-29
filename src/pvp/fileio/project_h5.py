@@ -6,6 +6,7 @@ volume mesh, mesher parameters and UI settings. Layout (format_version 1):
     /source      attrs: name; dataset "bytes" = original input file (optional)
     /surface     vertices (N,3) f8, triangles (M,3) i8, partition_ids (M,) i4,
                  components (M,) i4: connected component per triangle (optional)
+                 cad_faces (M,) i4: CAD face per triangle, STEP/IGES input (optional)
     /partitions/<id>   attrs: name, color
     /volume      vertices, triangles, tetrahedra, surface_faces (optional)
                  surface_faces: per volume boundary triangle the /surface
@@ -36,6 +37,7 @@ class ProjectState:
     surface_triangles: np.ndarray
     partition_ids: np.ndarray
     surface_components: np.ndarray | None = None
+    surface_cad_faces: np.ndarray | None = None
     meshed_components: np.ndarray | None = None
     partitions: list[Partition] = field(default_factory=list)
     next_partition_id: int = 1
@@ -90,6 +92,8 @@ def save_project(path: str, state: ProjectState):
         _put(surf, "partition_ids", state.partition_ids, np.int32)
         if state.surface_components is not None:
             _put(surf, "components", state.surface_components, np.int32)
+        if state.surface_cad_faces is not None:
+            _put(surf, "cad_faces", state.surface_cad_faces, np.int32)
 
         parts = f.create_group("partitions")
         for p in state.partitions:
@@ -149,6 +153,8 @@ def load_project(path: str) -> ProjectState:
         )
         if "components" in surf:
             state.surface_components = surf["components"][()]
+        if "cad_faces" in surf:
+            state.surface_cad_faces = surf["cad_faces"][()]
         if len(state.partition_ids) != len(state.surface_triangles):
             raise ValueError(f"{path}: {len(state.partition_ids)} partition ids for "
                              f"{len(state.surface_triangles)} surface triangles")

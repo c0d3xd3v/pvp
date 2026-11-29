@@ -21,6 +21,8 @@ class Project:
     # and which of them get meshed
     surface_components: np.ndarray | None = None
     meshed_components: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
+    # CAD face per surface triangle for STEP/IGES input (None: STL & co.)
+    surface_cad_faces: np.ndarray | None = None
     volume: Mesh | None = None           # tet mesh (loaded or meshed)
     # Per volume boundary triangle: the surface triangle whose partition it gets
     volume_face_map: np.ndarray | None = None
@@ -46,11 +48,19 @@ class Project:
     sizing_background: object | None = None
     sizing_background_key: tuple | None = None
 
-    def start(self, name: str, surface: Mesh, source_path: str | None = None):
+    def start(self, name: str, surface: Mesh, source_path: str | None = None,
+              cad_faces=None):
         """Replace everything with a new input surface. With source_path the
-        input file is embedded; without it the previous source is kept."""
+        input file is embedded; without it the previous source is kept.
+        cad_faces: CAD face per triangle (STEP/IGES input)."""
         self.name = name
         self.surface, self.volume, self.volume_face_map, self.background = surface, None, None, None
+        self.surface_cad_faces = None
+        if cad_faces is not None:
+            self.surface_cad_faces = np.asarray(cad_faces, dtype=np.int32).ravel()
+            if len(self.surface_cad_faces) != len(surface.triangles):
+                raise ValueError(f"{len(self.surface_cad_faces)} CAD face ids for "
+                                 f"{len(surface.triangles)} triangles")
         self.volume_regions = None
         self.sizing_points, self.sizing_growth = [], DEFAULT_GROWTH
         self.sizing_background = self.sizing_background_key = None

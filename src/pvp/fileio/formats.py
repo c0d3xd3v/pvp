@@ -10,15 +10,18 @@ from pvp.fileio.InpWriter import write_inp_calculix, write_inp_abaqus
 
 SURFACE_EXTS = (".stl", ".obj")     # triangle surface, no units
 VOLUME_EXTS  = (".vol", ".msh")     # tet mesh, possibly with boundary conditions
+CAD_EXTS     = (".step", ".stp", ".iges", ".igs")  # B-rep, in mm, gets tessellated
 RESULT_EXTS  = (".vtk",)            # surface with point fields
 PROJECT_EXT  = ".pvp"
 
 
 def file_kind(path: str) -> str:
-    """"surface", "volume", "result", "project" or "" for unknown files."""
+    """"surface", "cad", "volume", "result", "project" or "" for unknown files."""
     ext = Path(path).suffix.lower()
     if ext in SURFACE_EXTS:
         return "surface"
+    if ext in CAD_EXTS:
+        return "cad"
     if ext in VOLUME_EXTS:
         return "volume"
     if ext in RESULT_EXTS:

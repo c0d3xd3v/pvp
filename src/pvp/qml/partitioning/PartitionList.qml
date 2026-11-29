@@ -22,9 +22,11 @@ Item {
         // Pick-angle threshold: BFS from the clicked face stops at edges
         // where the dihedral angle exceeds this value (degrees). Label floats
         // above the control, like a focused Material TextField's placeholder.
+        // CAD input (STEP/IGES): a click selects a whole CAD face instead
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
+            visible: !SelectionCtrl.cadFaces
             Label {
                 text: "pick angle (°)"
                 font.pixelSize: 10

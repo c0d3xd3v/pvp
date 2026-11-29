@@ -130,8 +130,84 @@ def read_mesh(path: str, scale: float = 1.0) -> Mesh | ResultMesh:
     kind = file_kind(path)
     if kind == "surface":
         return read_surface(path, scale)
+    if kind == "cad":
+        return read_cad(path)[0]
     if kind == "volume":
         return read_volume(path)
     if kind == "result":
         return read_result(path)
     raise ValueError(f"unsupported file: {path}")
+
+
+# Netgen surface mesh size for CAD files, relative to the bounding box
+# diagonal. Only the input surface for the mesher: it must follow the
+# geometry, the tet edge length is set when meshing.
+CAD_MAXH_FRACTION = 1 / 10
+# Accuracy of curved faces: Netgen keeps the edge length below
+# radius / curvature_safety, so the chordal deviation is a fixed fraction of
+# the radius. Measured (triangle centroids, r=3 hole / R=50 sphere):
+# 2 (Netgen's default) ~3-4 %, 5 ~1 %, 8 ~0.3-0.5 %. fTetWild follows the
+# input closely (small epsilon), so this is the accuracy of the tet mesh too.
+DEFAULT_CAD_CURVATURE_SAFETY = 8.0
+
+
+def read_cad(path: str, curvature_safety: float = DEFAULT_CAD_CURVATURE_SAFETY
+             ) -> tuple[Mesh, np.ndarray]:
+    """STEP/IGES: Netgen's surface mesh of the B-rep (OpenCascade reads it in
+    mm). Returns the surface and the CAD face (0-based) of each triangle.
+    curvature_safety: higher = curved faces follow the CAD more closely.
+
+    Every solid gets its own copy of its boundary, oriented outwards, like a
+    multi-solid STL: a face shared by two solids appears once per solid, so
+    the solids become separate components (bodies)."""
+    import netgen.occ as occ
+    import netgen.meshing as ngm
+    geo = occ.OCCGeometry(path)
+    if not geo.shape.solids and not geo.shape.faces:
+        raise ValueError(f"{path} contains no geometry")
+    bb = geo.shape.bounding_box
+    diag = float(np.linalg.norm(np.array(list(bb[1])) - np.array(list(bb[0]))))
+    mp = dict(maxh=max(diag * CAD_MAXH_FRACTION, 1e-9), curvaturesafety=float(curvature_safety),
+              perfstepsend=ngm.MeshingStep.MESHSURFACE)
+    try:
+        mesh = geo.GenerateMesh(**mp)
+    except Exception:
+        # bad CAD (gaps, tiny edges): let OpenCascade repair it and retry once
+        geo.Heal()
+        mesh = geo.GenerateMesh(**mp)
+
+    points = np.array([list(p.p) for p in mesh.Points()], dtype=np.float64)
+    els = mesh.Elements2D()
+    tris = np.array([[v.nr - 1 for v in e.vertices] for e in els], dtype=np.int64).reshape(-1, 3)
+    face_of = np.array([e.index for e in els], dtype=np.int64)      # 1-based
+    if len(tris) == 0:
+        raise ValueError(f"Netgen produced no surface triangles for {path}")
+
+    # (domain, flip) pairs per CAD face: inside domain as is, outside domain
+    # (a face shared by two solids) reversed; free faces (shells) once
+    sides: dict[int, list[tuple[int, bool]]] = {}
+    for fi in np.unique(face_of):
+        fd = mesh.FaceDescriptor(int(fi))
+        s = [(fd.domin, False)] if fd.domin > 0 else []
+        if fd.domout > 0:
+            s.append((fd.domout, True))
+        sides[int(fi)] = s or [(0, False)]
+
+    blocks_v, blocks_f, blocks_id, offset = [], [], [], 0
+    domains = sorted({d for s in sides.values() for d, _ in s})
+    for dom in domains:
+        sel_f, sel_id = [], []
+        for fi, s in sides.items():
+            for d, flip in s:
+                if d == dom:
+                    t = tris[face_of == fi]
+                    sel_f.append(t[:, ::-1] if flip else t)
+                    sel_id.append(np.full(len(t), fi - 1, dtype=np.int32))
+        f = np.vstack(sel_f)
+        used, local = np.unique(f, return_inverse=True)
+        blocks_v.append(points[used])
+        blocks_f.append(local.reshape(-1, 3) + offset)
+        blocks_id.append(np.concatenate(sel_id))
+        offset += len(used)
+    return (Mesh(vertices=np.vstack(blocks_v), triangles=np.vstack(blocks_f)),
+            np.concatenate(blocks_id))

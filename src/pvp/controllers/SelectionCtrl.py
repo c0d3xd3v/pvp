@@ -49,6 +49,12 @@ class SelectionCtrl(QObject):
     # normals differ by less than this
     normalAngle = Property(float, __get_normal_angle, __set_normal_angle, notify=normalAngleChanged)
 
+    def __get_cad_faces(self) -> bool:
+        return self.__graph is not None and self.__graph.fixed_regions
+
+    # A click selects whole CAD faces (STEP/IGES input); the angle is unused
+    cadFaces = Property(bool, __get_cad_faces, notify=normalAngleChanged)
+
     def __forget_hover(self):
         self.__hover_cell = -1
         self.__hover_label = -1

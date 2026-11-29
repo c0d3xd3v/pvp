@@ -32,20 +32,37 @@ def _adjacent_face_pairs(faces: np.ndarray) -> np.ndarray:
 class TriangleMeshGraph:
     """Edge-adjacency of a triangle surface, split into smooth regions: faces
     connected across edges whose normals differ by less than the compare
-    angle (what a click on the surface selects)."""
+    angle (what a click on the surface selects).
 
-    def __init__(self, vertices, faces, angle: float = 10.0):
+    With fixed_labels (a label per face, e.g. the CAD face of each triangle)
+    the regions are those labels instead and the angle has no effect."""
+
+    def __init__(self, vertices, faces, angle: float = 10.0, fixed_labels=None):
         vertices = np.asarray(vertices, dtype=np.float64)
         faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
         self.num_faces = len(faces)
-        self.__normals = _face_normals(vertices, faces)
-        self.__pairs = _adjacent_face_pairs(faces)
         self.__angle = float(angle)
         self.__regions = None
+        if fixed_labels is not None:
+            fixed_labels = np.asarray(fixed_labels).ravel()
+            if len(fixed_labels) != self.num_faces:
+                raise ValueError(f"{len(fixed_labels)} labels for {self.num_faces} faces")
+            _, labels = np.unique(fixed_labels, return_inverse=True)
+            self.__regions = self.__index(labels.ravel().astype(np.int64))
+            self.__normals = self.__pairs = None
+        else:
+            self.__normals = _face_normals(vertices, faces)
+            self.__pairs = _adjacent_face_pairs(faces)
+
+    @property
+    def fixed_regions(self) -> bool:
+        """Regions come from given labels (CAD faces), not the angle."""
+        return self.__pairs is None
 
     def set_normal_compare_angle(self, angle: float):
         self.__angle = float(angle)
-        self.__regions = None
+        if not self.fixed_regions:
+            self.__regions = None
 
     def region(self, face_id: int) -> np.ndarray:
         """All faces in the smooth region of face_id."""
@@ -68,7 +85,11 @@ class TriangleMeshGraph:
             graph = coo_matrix((np.ones(int(smooth.sum()), dtype=np.int8), (p0[smooth], p1[smooth])),
                                shape=(self.num_faces, self.num_faces))
             _, labels = connected_components(graph, directed=False)
-            order = np.argsort(labels, kind="stable")
-            starts = np.searchsorted(labels[order], np.arange(labels.max() + 2))
-            self.__regions = (labels, order, starts)
+            self.__regions = self.__index(labels)
         return self.__regions
+
+    @staticmethod
+    def __index(labels: np.ndarray):
+        order = np.argsort(labels, kind="stable")
+        starts = np.searchsorted(labels[order], np.arange(labels.max() + 2))
+        return labels, order, starts

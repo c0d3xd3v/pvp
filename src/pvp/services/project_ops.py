@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from pvp.fileio import project_h5
-from pvp.fileio.readers import read_surface, read_volume
+from pvp.fileio.readers import DEFAULT_CAD_CURVATURE_SAFETY, read_cad, read_surface, read_volume
 from pvp.model.mesh import Mesh
 from pvp.model.project import Project
 from pvp.services import multibody
@@ -37,6 +37,16 @@ def read_surface_project(path: str, scale: float = 1.0) -> Project:
     """STL/OBJ as a new project; `scale` converts the file's unit to mm."""
     project = Project()
     project.start(Path(path).name, read_surface(path, scale), source_path=path)
+    return project
+
+
+def read_cad_project(path: str, curvature_safety: float = DEFAULT_CAD_CURVATURE_SAFETY
+                     ) -> Project:
+    """STEP/IGES as a new project: the tessellated B-rep (mm), each solid a
+    body, the CAD face of every triangle kept."""
+    project = Project()
+    surface, cad_faces = read_cad(path, curvature_safety)
+    project.start(Path(path).name, surface, source_path=path, cad_faces=cad_faces)
     return project
 
 
@@ -114,6 +124,7 @@ def project_state(project: Project) -> project_h5.ProjectState:
         surface_triangles=surf.triangles,
         partition_ids=ids if ids is not None else np.zeros(len(surf.triangles), dtype=np.int32),
         surface_components=project.surface_components,
+        surface_cad_faces=project.surface_cad_faces,
         meshed_components=project.meshed_components.copy(),
         partitions=parts.all(),
         next_partition_id=parts.next_id(),
@@ -150,7 +161,10 @@ def read_project_file(path: str) -> Project:
             # older files: the surface was the volume boundary itself
             surface = volume.surface_only()
             face_map = np.arange(len(volume.triangles))
-    project.start(Path(path).stem, surface)
+    cad_faces = state.surface_cad_faces
+    if cad_faces is not None and len(cad_faces) != len(surface.triangles):
+        cad_faces = None        # inconsistent file: select by normal angle instead
+    project.start(Path(path).stem, surface, cad_faces=cad_faces)
     if state.surface_components is not None and state.meshed_components is not None:
         project.set_components(state.surface_components, state.meshed_components)
     if volume is not None:

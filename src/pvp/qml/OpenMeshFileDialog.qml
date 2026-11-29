@@ -18,6 +18,16 @@ Item {
     ]
 
 
+    // STEP/IGES: how closely curved faces are followed. Netgen keeps the edge
+    // length below radius / curvature safety; deviation measured as a
+    // fraction of the radius (fileio/readers.py).
+    readonly property var __accuracyChoices: [
+        { label: "Coarse (≈ 3 % of the radius)",    safety: 2.0 },
+        { label: "Normal (≈ 1 %)",                  safety: 5.0 },
+        { label: "Fine (≈ 0.4 %)",                  safety: 8.0 },
+        { label: "Very fine (≈ 0.2 %, many triangles)", safety: 12.0 },
+    ]
+
     function open() {
         nativeDialog.open()
     }
@@ -30,6 +40,9 @@ Item {
         } else if (kind === "surface") {
             root.__pendingPath = url
             unitsDialog.open()
+        } else if (kind === "cad") {
+            root.__pendingPath = url
+            accuracyDialog.open()
         } else {
             MainCtrl.loadMesh(url)
         }
@@ -76,6 +89,43 @@ Item {
             if (unitsGroup.checkedButton)
                 scale = unitsGroup.checkedButton.scale
             MainCtrl.loadMesh(root.__pendingPath, scale)
+        }
+    }
+
+    Dialog {
+        id: accuracyDialog
+        title: "Surface accuracy"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        ColumnLayout {
+            Label {
+                text: "How closely curved CAD faces are followed. The tet mesh keeps "
+                      + "this accuracy; finer means more triangles and tets at curved faces."
+                wrapMode: Text.WordWrap
+                Layout.preferredWidth: 320
+                opacity: 0.8
+            }
+            Repeater {
+                model: root.__accuracyChoices
+                delegate: RadioButton {
+                    required property int index
+                    required property var modelData
+                    text: modelData.label
+                    checked: index === 2
+                    ButtonGroup.group: accuracyGroup
+                    property real safety: modelData.safety
+                }
+            }
+            ButtonGroup { id: accuracyGroup }
+        }
+
+        onAccepted: {
+            var safety = 8.0
+            if (accuracyGroup.checkedButton)
+                safety = accuracyGroup.checkedButton.safety
+            MainCtrl.loadCad(root.__pendingPath, safety)
         }
     }
 

@@ -82,6 +82,16 @@ class MainCtrl(QObject):
         only; the QML side picks it from the units dialog so the vertices land
         in mm regardless of the original file's convention. Returns whether
         loading started."""
+        return self.__open(file_path, surface_scale=surface_scale)
+
+    @Slot(str, float, result=bool)
+    def loadCad(self, file_path: str, curvature_safety: float) -> bool:
+        """Open a STEP/IGES file like loadMesh; curvature_safety sets how
+        closely curved faces are followed (QML's surface accuracy dialog)."""
+        return self.__open(file_path, curvature_safety=curvature_safety)
+
+    def __open(self, file_path: str, surface_scale: float = 1.0,
+               curvature_safety: float | None = None) -> bool:
         file_path = QUrl(file_path).toLocalFile()
         kind = file_kind(file_path)
 
@@ -89,12 +99,13 @@ class MainCtrl(QObject):
             return self.__jobs.run(f"Loading {Path(file_path).name} …",
                                    lambda: read_result(file_path), self.__show_result,
                                    error_title="Opening failed")
-        if kind in ("surface", "volume", "project"):
+        if kind in ("surface", "cad", "volume", "project"):
             def shown():
                 # result mode ends only once the new file is read and shown
                 self.__exit_result_mode()
                 self.meshLoaded.emit("geometry")
-            return self.__preproc_ctrl.open_file(kind, file_path, surface_scale, on_loaded=shown)
+            return self.__preproc_ctrl.open_file(kind, file_path, surface_scale, on_loaded=shown,
+                                                 curvature_safety=curvature_safety)
         self.__jobs.failed.emit("Opening failed", f"Unsupported file type: {Path(file_path).name}")
         return False
 

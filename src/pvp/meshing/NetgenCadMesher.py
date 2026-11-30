@@ -234,7 +234,9 @@ class NetgenCadMesher:
         els3 = mesh.Elements3D().NumPy()
         if len(els3) == 0:
             raise ValueError("Netgen produced no tetrahedra")
-        if np.any(els3["np"] != 4):
+        # older netgen: node count "np"; PyPI 6.2.2608+: element "type" (20 = TET)
+        not_tet = (els3["np"] != 4) if "np" in els3.dtype.names else (els3["type"] != 20)
+        if np.any(not_tet):
             raise ValueError("Netgen produced non-tetrahedral elements")
         # Netgen's tets are negatively oriented: swap two nodes (fTetWild's
         # positive orientation, which the rest of pvp gets)

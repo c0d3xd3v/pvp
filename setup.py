@@ -66,7 +66,7 @@ class CMakeBuild(build_ext):
 
 setup(
     name="pvp",
-    version="0.1.0a6",
+    version="0.1.0a7",
     author="K4!",
     ext_modules=[
         CMakeExtension(

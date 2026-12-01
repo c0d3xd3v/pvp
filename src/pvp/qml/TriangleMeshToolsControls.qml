@@ -433,7 +433,12 @@ Item {
                     objectName: "sizingSection"
                     title: "Local sizes"
                     readonly property int count: MeshingCtrl.sizingPoints.count
-                    summary: count === 0 ? "none" : count + (count === 1 ? " point" : " points")
+                    summary: count === 0 ? "none"
+                             : count + (count === 1 ? " point" : " points")
+                               + (MeshingCtrl.sizingPointsUniform
+                                  ? " · " + Number(MeshingCtrl.sizingPointsSize.toPrecision(3)) + " mm" : "")
+                    // per point sizes unfolded (else one size for all)
+                    property bool perPoint: false
                     // folded while unused; opens when points appear
                     expanded: count > 0 || MeshingCtrl.pointPlacing
 
@@ -475,8 +480,46 @@ Item {
                         font.pixelSize: 12
                         text: "Click on the surface to add points."
                     }
+                    // One size for all points; unfold to set them one by one
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: sizingSection.count > 0
+                        Label {
+                            text: (sizingSection.count === 1 ? "Size" : "All points") + " (mm)"
+                            Layout.preferredWidth: meshingTab.labelWidth
+                            opacity: 0.85
+                            ToolTip.text: MeshingCtrl.sizingPointsUniform
+                                          ? "Edge length at the points."
+                                          : "The points have different sizes (shown: the "
+                                            + "smallest). A change sets all of them."
+                            ToolTip.visible: allHover.hovered
+                            HoverHandler { id: allHover }
+                        }
+                        NumberSpin {
+                            objectName: "allPointsSize"
+                            Layout.fillWidth: true
+                            value: MeshingCtrl.sizingPointsSize
+                            from: 1e-6
+                            stepSize: 0.1
+                            relativeSteps: true
+                            enabled: !meshingTab.meshing
+                            opacity: MeshingCtrl.sizingPointsUniform ? 1 : 0.6
+                            onValueModified: (v) => MeshingCtrl.setAllSizingPointSizes(v)
+                        }
+                    }
+                    Label {
+                        objectName: "perPointToggle"
+                        visible: sizingSection.count > 1
+                        text: (sizingSection.perPoint ? "▾ " : "▸ ") + "Each point"
+                              + (MeshingCtrl.sizingPointsUniform ? "" : " (sizes differ)")
+                        opacity: 0.7
+                        font.pixelSize: 12
+                        TapHandler { onTapped: sizingSection.perPoint = !sizingSection.perPoint }
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    }
                     Repeater {
-                        model: MeshingCtrl.sizingPoints
+                        model: sizingSection.perPoint && sizingSection.count > 1
+                               ? MeshingCtrl.sizingPoints : null
                         delegate: RowLayout {
                             id: pointRow
                             required property int index

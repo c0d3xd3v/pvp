@@ -250,6 +250,13 @@ def test_sizing_points_in_the_meshing_ctrl(ctrl, unit_cube, tmp_path, finish_job
     meshing.addSizingPoint(1.0, 0.5, 0.5, 0.02)
     assert m.count == 2 and m.rows()[1]["size"] == pytest.approx(0.02)
     assert m.rows()[0]["size"] > 0                   # default: part of the global size
+    assert not meshing.sizingPointsUniform
+    assert meshing.sizingPointsSize == pytest.approx(0.02)       # the smallest
+    meshing.setAllSizingPointSizes(0.03)
+    assert meshing.sizingPointsUniform and [r["size"] for r in m.rows()] == [0.03, 0.03]
+    meshing.addSizingPoint(0.5, 0.0, 0.5, 0.0)       # new points take the last size
+    assert m.rows()[2]["size"] == pytest.approx(0.03)
+    meshing.removeSizingPoint(2)
     meshing.setSizingPointSize(0, 0.05)
     meshing.sizingGrowth = 1.0                       # clamped
     assert meshing.sizingGrowth > 1.0

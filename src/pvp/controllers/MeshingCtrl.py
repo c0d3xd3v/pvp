@@ -113,6 +113,7 @@ class MeshingCtrl(QObject):
     schemaChanged   = Signal()
     meshModeChanged = Signal()
     sizingGrowthChanged = Signal()
+    sizingSizeChanged = Signal()
     pointPlacingChanged = Signal()
     runSummaryChanged = Signal()
 
@@ -244,11 +245,13 @@ class MeshingCtrl(QObject):
 
     @Slot(float, float, float, float)
     def addSizingPoint(self, x: float, y: float, z: float, size: float):
-        """size <= 0: a quarter of the global edge length."""
+        """size <= 0: the size of the last point (one size for all is the
+        common case), for the first a quarter of the global edge length."""
         if self.__project.surface is None:
             return
+        pts = self.__project.sizing_points
         if size <= 0:
-            size = self.__global_edge_length() * _NEW_POINT_SIZE_FRAC
+            size = pts[-1].size if pts else self.__global_edge_length() * _NEW_POINT_SIZE_FRAC
         self.__project.sizing_points.append(SizingPoint(np.array([x, y, z], dtype=np.float64),
                                                         float(size)))
         self.__keys.append(next(self.__point_keys))
@@ -260,6 +263,23 @@ class MeshingCtrl(QObject):
         if 0 <= row < len(pts) and size > 0 and size != pts[row].size:
             pts[row].size = float(size)
             self.__sizing_changed()
+
+    @Slot(float)
+    def setAllSizingPointSizes(self, size: float):
+        pts = self.__project.sizing_points
+        if size > 0 and any(p.size != size for p in pts):
+            for p in pts:
+                p.size = float(size)
+            self.__sizing_changed()
+
+    @Property(float, notify=sizingSizeChanged)
+    def sizingPointsSize(self) -> float:
+        """The size of all points (the smallest while they differ), 0 without points."""
+        return min((p.size for p in self.__project.sizing_points), default=0.0)
+
+    @Property(bool, notify=sizingSizeChanged)
+    def sizingPointsUniform(self) -> bool:
+        return len({p.size for p in self.__project.sizing_points}) <= 1
 
     @Slot(int)
     def removeSizingPoint(self, row: int):
@@ -300,6 +320,7 @@ class MeshingCtrl(QObject):
             {"key": k, "x": float(p.position[0]), "y": float(p.position[1]),
              "z": float(p.position[2]), "size": float(p.size)}
             for k, p in zip(self.__keys, pts)])
+        self.sizingSizeChanged.emit()
         if self.__scene_ctrl is not None:
             surface = self.__project.surface
             diag = surface.bbox_diagonal() if surface is not None else 1.0

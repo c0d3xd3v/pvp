@@ -14,7 +14,7 @@ QML_FILES = [
     "main.qml", "SidePage.qml", "ToolbarPage.qml", "ExportDialog.qml",
     "OpenMeshFileDialog.qml", "SolutionControl.qml",
     "TriangleMeshRenderingControls.qml", "TriangleMeshToolsControls.qml",
-    "MeshingStatusPanel.qml", "ClipPlanePanel.qml", "NumberSpin.qml", "Section.qml",
+    "MeshingStatusPanel.qml", "ClipPlanePanel.qml", "QualityColorBar.qml", "NumberSpin.qml", "Section.qml",
     "partitioning/PartitionList.qml",
 ]
 

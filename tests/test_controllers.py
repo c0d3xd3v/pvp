@@ -278,6 +278,7 @@ def test_sizing_points_in_the_meshing_ctrl(ctrl, unit_cube, tmp_path, finish_job
 def test_quality_ctrl_follows_the_volume(ctrl, unit_cube):
     from types import SimpleNamespace
     from pvp.controllers.QualityCtrl import QualityCtrl
+    from pvp.services import quality as quality_mod
     P, T, F = unit_cube
     quality = QualityCtrl(ctrl.project, ctrl, SceneCtrl(ctrl.project.partitions))
     ctrl.project.start("cube", Mesh(vertices=P, triangles=F))
@@ -303,7 +304,26 @@ def test_quality_ctrl_follows_the_volume(ctrl, unit_cube):
     quality.measure = "nonsense"                       # ignored
     assert quality.measure == "scaled_jacobian"
     quality.colorByQuality = True
-    quality.showWorst()                                # queues for the render thread
+
+    # clicking histogram bins selects their tets, worst first
+    bins = quality.histogram
+    first = next(i for i, b in enumerate(bins) if b["count"] > 0)
+    quality.clickBin(first, False)                     # highlight queues for the render thread
+    assert (quality.selectedFrom, quality.selectedTo) == (first, first)
+    assert quality.selectedCount == bins[first]["count"]
+    ids = quality.selected_tets()
+    sj = quality_mod.tet_metrics(np.asarray(P), np.asarray(T))["scaled_jacobian"]
+    assert sj[ids[0]] == sj.min() and np.all(np.diff(sj[ids]) >= 0)
+    last = max(i for i, b in enumerate(bins) if b["count"] > 0)
+    quality.clickBin(last, True)                       # Shift: the range in between
+    assert (quality.selectedFrom, quality.selectedTo) == (first, last)
+    assert quality.selectedCount == len(T)
+    quality.clickBin(last, False)                      # a single bin again
+    quality.clickBin(last, False)                      # clicked again: cleared
+    assert quality.selectedFrom == -1 and quality.selectedCount == 0
+    quality.clickBin(first, False)
+    quality.measure = "radius_ratio"                   # the bins mean something else now
+    assert quality.selectedFrom == -1
 
     # the same volume again: nothing recomputed
     ctrl.sessionChanged.emit()

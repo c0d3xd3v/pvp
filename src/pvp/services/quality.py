@@ -137,3 +137,12 @@ def histogram(name: str, values, bins: int = 20) -> tuple[np.ndarray, np.ndarray
     lo, hi = MEASURES[name]["range"]
     v = np.clip(np.asarray(values, dtype=np.float64), lo, hi)
     return np.histogram(v, bins=bins, range=(lo, hi))
+
+
+def bin_index(name: str, values, bins: int = 20) -> np.ndarray:
+    """Per value the histogram() bin it is counted in."""
+    lo, hi = MEASURES[name]["range"]
+    v = np.clip(np.asarray(values, dtype=np.float64), lo, hi)
+    edges = np.histogram_bin_edges(v, bins=bins, range=(lo, hi))
+    # numpy bins are half-open [a, b) except the last one, which is closed
+    return np.minimum(np.searchsorted(edges, v, side="right") - 1, bins - 1)

@@ -37,9 +37,13 @@ FEM, not hard limits; solver manuals and company guidelines differ.
 - **Inverted**: elements with negative volume. This number should always
   be 0, see [Scaled Jacobian](#scaled-jacobian).
 
-**Show worst** draws the 10 worst elements and zooms to the worst one; with
-the clip plane on, the cut moves to it. Use it to check *where* the bad
-elements are: at a small feature of the geometry, at a thin wall, or at a
+**Clicking a histogram bar** highlights the elements of that bar (in their
+quality colours while *Color by quality* is on, otherwise in teal: red
+always means poor) and frames them, the rest of the mesh turns translucent (the opacity is
+adjustable, down to hidden); Shift+click extends the selection to a range
+of bars, clicking the selected bar again clears it. With the clip plane on,
+the cut moves to the worst selected element. Click the bar at the bad end to
+check *where* the bad elements are: at a small feature of the geometry, at a thin wall, or at a
 place you care about.
 
 ## Min. dihedral angle

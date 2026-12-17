@@ -77,8 +77,12 @@ node/tet counts. **Cancel** stops the run.
 
 **Mesh quality**: after meshing, a histogram and statistics (worst, 1 %
 worst, median, number of poor and inverted tets) for the chosen metric.
-*Color by quality* colours the tets; *Show worst* draws the 10 worst tets
-in red and zooms to the worst one. What each metric means is explained in
+*Color by quality* colours the tets from red (bad) to green (good), with a
+colour bar at the right edge that marks the poor limit and where this
+mesh's min and max lie. Clicking a histogram bar highlights its tets (in their quality colours, or
+teal without *Color by quality*) and makes the rest of the mesh
+translucent; Shift+click selects a range of bars, and the line below the
+histogram shows the selected range, its tet count and share. What each metric means is explained in
 [quality_metrics.md](quality_metrics.md).
 
 ## 5. Export
@@ -113,6 +117,6 @@ colour by, and animate vector fields such as displacements.
 - The orientation gizmo in the lower-right corner snaps the camera to the
   ±X / ±Y / ±Z views.
 - Sidebar switches: *show element edges* and *clip plane*. While the clip
-  plane is on, an overlay at the right edge sets its normal (±x / ±y / ±z),
+  plane is on, an overlay at the top centre sets its normal (±x / ±y / ±z),
   and left-drag in the view moves the plane. In the Meshing tab the clip
   plane cuts whole tets, so you can look at the inside of the volume mesh.

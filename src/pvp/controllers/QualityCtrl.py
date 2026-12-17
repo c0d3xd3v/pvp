@@ -1,5 +1,5 @@
 """Element quality of the current tet mesh for the Meshing tab: summary,
-histogram, coloring by quality, jump to the worst tets.
+histogram, coloring by quality, highlighting the tets of histogram bins.
 
 The metrics are computed on a worker thread whenever the volume changes
 (services/quality.py, ~1 s per million tets); a result that arrives for a
@@ -14,7 +14,6 @@ from pvp.model.project import Project
 from pvp.services import quality
 
 _BINS = 20
-_WORST_COUNT = 10
 
 
 class QualityCtrl(QObject):
@@ -22,7 +21,7 @@ class QualityCtrl(QObject):
     measureChanged = Signal()
     colorChanged = Signal()
     summaryChanged = Signal()              # summary / histogram (metrics or measure)
-    worstOpacityChanged = Signal()
+    selectionChanged = Signal()           # selected bins / highlight opacity
     __computed = Signal(object, object)    # worker -> GUI thread: volume, metrics
 
     def __init__(self, project: Project, preproc_ctrl, scene_ctrl=None):
@@ -35,12 +34,17 @@ class QualityCtrl(QObject):
         self.__computing = False
         self.__measure = "min_dihedral"
         self.__color = False
-        self.__showing_worst = False
-        # mesh opacity while the worst tets are shown, so the inner ones are seen
-        self.__worst_opacity = 0.15
+        # selected histogram bins [first, last] (-1: none); their tets are
+        # drawn in red, the rest of the mesh with highlight_opacity so the
+        # inner ones are seen
+        self.__sel = (-1, -1)
+        self.__sel_count = 0
+        self.__highlight_opacity = 0.15
         self.__computed.connect(self.__on_computed, Qt.QueuedConnection)
         self.metricsChanged.connect(self.summaryChanged)
         self.measureChanged.connect(self.summaryChanged)
+        # another measure or mesh: the bins mean something else now
+        self.summaryChanged.connect(self.clearSelection)
         preproc_ctrl.sessionChanged.connect(self.__on_session_changed)
 
     # --- properties ----------------------------------------------------------
@@ -81,6 +85,17 @@ class QualityCtrl(QObject):
                  poorLimit=f"{op} {limit:g}")
         return s
 
+    @Property('QVariantMap', notify=measureChanged)
+    def colorScale(self) -> dict:
+        """What the color bar needs for the current measure: label, lo, hi
+        (the fixed color range), badIsLow (red end at lo), poorOp and
+        poorLimit."""
+        spec = quality.MEASURES[self.__measure]
+        lo, hi = spec["range"]
+        op, limit = quality.POOR[self.__measure]
+        return {"label": spec["label"], "lo": float(lo), "hi": float(hi),
+                "badIsLow": spec["worst"] == "asc", "poorOp": op, "poorLimit": float(limit)}
+
     @Property('QVariantList', notify=summaryChanged)
     def histogram(self) -> list:
         """[{lo, hi, count, fraction (of the largest bin), poor}] per bin."""
@@ -102,45 +117,96 @@ class QualityCtrl(QObject):
         if on != self.__color:
             self.__color = on
             self.__apply_coloring()
+            if self.__sel[0] >= 0:   # the highlight follows: quality colors or neutral
+                self.__select(*self.__sel, frame=False)
             self.colorChanged.emit()
 
     # Color the tets by the current measure instead of the plain volume color
     colorByQuality = Property(bool, __get_color, __set_color, notify=colorChanged)
 
-    def __get_worst_opacity(self) -> float:
-        return self.__worst_opacity
+    def __get_highlight_opacity(self) -> float:
+        return self.__highlight_opacity
 
-    def __set_worst_opacity(self, value: float):
+    def __set_highlight_opacity(self, value: float):
         value = min(max(float(value), 0.0), 1.0)
-        if value != self.__worst_opacity:
-            self.__worst_opacity = value
-            if self.__showing_worst and self.__scene_ctrl is not None:
+        if value != self.__highlight_opacity:
+            self.__highlight_opacity = value
+            if self.__sel[0] >= 0 and self.__scene_ctrl is not None:
                 self.__scene_ctrl.set_volume_opacity(value)
-            self.worstOpacityChanged.emit()
+            self.selectionChanged.emit()
 
-    # Opacity of the mesh around the highlighted worst tets (0 = hidden)
-    worstOpacity = Property(float, __get_worst_opacity, __set_worst_opacity,
-                            notify=worstOpacityChanged)
+    # Opacity of the mesh around the highlighted tets (0 = hidden)
+    highlightOpacity = Property(float, __get_highlight_opacity, __set_highlight_opacity,
+                                notify=selectionChanged)
 
-    @Slot()
-    def showWorst(self):
-        """Highlight the worst tets of the current measure and move the clip
-        plane so the worst one sits right at the cut."""
-        if self.__metrics is None or self.__scene_ctrl is None:
+    @Property(int, notify=selectionChanged)
+    def selectedFrom(self) -> int:
+        return self.__sel[0]
+
+    @Property(int, notify=selectionChanged)
+    def selectedTo(self) -> int:
+        return self.__sel[1]
+
+    @Property(int, notify=selectionChanged)
+    def selectedCount(self) -> int:
+        return self.__sel_count
+
+    @Slot(int, bool)
+    def clickBin(self, index: int, extend: bool = False):
+        """Click on histogram bin index: select it, or with extend the range
+        from the selection to it; clicking the only selected bin again clears."""
+        if self.__metrics is None or not 0 <= index < _BINS:
             return
-        v = self.__project.volume
-        order = quality.worst_order(self.__measure, self.__metrics[self.__measure])
-        worst = np.asarray(v.tetrahedra)[order[:_WORST_COUNT]]
-        self.__scene_ctrl.show_worst_tets(np.asarray(v.vertices), worst)
-        self.__showing_worst = True
-        self.__scene_ctrl.set_volume_opacity(self.__worst_opacity)
+        first, last = self.__sel
+        if extend and first >= 0:
+            sel = (min(first, index), max(last, index))
+        elif (first, last) == (index, index):
+            self.clearSelection()
+            return
+        else:
+            sel = (index, index)
+        self.__select(*sel)
 
     @Slot()
-    def clearWorst(self):
-        self.__showing_worst = False
+    def clearSelection(self):
+        if self.__sel == (-1, -1):
+            return
+        self.__sel = (-1, -1)
+        self.__sel_count = 0
         if self.__scene_ctrl is not None:
-            self.__scene_ctrl.remove_role("worst_tets")
+            self.__scene_ctrl.remove_role("highlight_tets")
             self.__scene_ctrl.set_volume_opacity(1.0)
+        self.selectionChanged.emit()
+
+    def selected_tets(self) -> np.ndarray:
+        """Indices of the tets in the selected bins, worst first."""
+        if self.__metrics is None or self.__sel[0] < 0:
+            return np.zeros(0, dtype=np.int64)
+        values = self.__metrics[self.__measure]
+        order = quality.worst_order(self.__measure, values)
+        b = quality.bin_index(self.__measure, values, _BINS)[order]
+        return order[(b >= self.__sel[0]) & (b <= self.__sel[1])]
+
+    def __select(self, first: int, last: int, frame: bool = True):
+        """Draw the tets of bins first..last and frame them, worst first (the
+        clip plane moves to the worst one). In their quality colors while the
+        mesh is colored by quality, else in the neutral highlight color: red
+        means poor and must not mean "selected"."""
+        self.__sel = (first, last)
+        ids = self.selected_tets()
+        self.__sel_count = int(len(ids))
+        if self.__scene_ctrl is not None:
+            v = self.__project.volume
+            kw = {}
+            if self.__color:
+                spec = quality.MEASURES[self.__measure]
+                lo, hi = spec["range"]
+                kw = dict(values=np.asarray(self.__metrics[self.__measure])[ids], lo=lo, hi=hi,
+                          bad_is_low=spec["worst"] == "asc")
+            self.__scene_ctrl.highlight_tets(np.asarray(v.vertices),
+                                             np.asarray(v.tetrahedra)[ids], frame=frame, **kw)
+            self.__scene_ctrl.set_volume_opacity(self.__highlight_opacity if len(ids) else 1.0)
+        self.selectionChanged.emit()
 
     # --- internals ---------------------------------------------------------------
 

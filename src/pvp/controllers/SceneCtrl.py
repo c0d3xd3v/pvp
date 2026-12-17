@@ -1,6 +1,6 @@
 import numpy as np
 
-from PySide6.QtCore import Signal, Slot
+from PySide6.QtCore import Property, Signal, Slot
 from PySide6.QtCore import QObject
 
 from pvp.visualization.vtk import vtklib as vtk
@@ -27,6 +27,25 @@ def _triangle_polydata(vertices, triangles) -> vtk.vtkPolyData:
     return polydata
 
 
+# Selected tets without quality coloring: the app's teal accent, which the
+# red (bad) → green (good) quality scale never uses.
+_HIGHLIGHT_COLOR = (0.50, 0.80, 0.77)
+
+
+def _quality_lut(lo: float, hi: float, bad_is_low: bool):
+    """Red (bad) → green (good) over [lo, hi]; QualityColorBar.qml draws the
+    same ramp."""
+    lut = vtk.vtkLookupTable()
+    lut.SetNumberOfTableValues(256)
+    # hue 0 = red, 1/3 = green
+    lut.SetHueRange((0.0, 0.33) if bad_is_low else (0.33, 0.0))
+    lut.SetSaturationRange(0.85, 0.85)
+    lut.SetValueRange(0.95, 0.95)
+    lut.SetTableRange(lo, hi)
+    lut.Build()
+    return lut
+
+
 class SceneCtrl(QObject):
     """Owns the VTK actors of the scene (surface, volume/background roles,
     result) and decides which of them the clip plane applies to.
@@ -41,6 +60,7 @@ class SceneCtrl(QObject):
 
     # GUI thread; QML shows the clip-plane overlay panel while this is on
     clippingEnabledChanged = Signal(bool)
+    volumeShownChanged = Signal()
 
     def __init__(self, partitions: Partitions):
         super().__init__()
@@ -54,8 +74,9 @@ class SceneCtrl(QObject):
         self.__clip = ClipPlane()
         self.__wireframe = False
         self.__show_volume = False     # Meshing tab: the tet mesh instead of the input surface
+        self.__volume_shown = False    # the same, for QML (GUI thread)
         self.__quality_colored = False # tets colored by element quality (QualityCtrl)
-        self.__volume_opacity = 1.0    # tets + their boundary; < 1 while showing the worst tets
+        self.__volume_opacity = 1.0    # tets + their boundary; < 1 while tets are highlighted
         self.__partitions = partitions
         self._render_queue = RenderQueue()
         self.__volume_face_map = None  # input triangle per volume boundary triangle
@@ -188,7 +209,7 @@ class SceneCtrl(QObject):
         self.__volume_clip_filter = self.__clip.volume_filter(ug)
         self.__quality_colored = False   # QualityCtrl colors again once it has the metrics
 
-        for role in ("volume", "worst_tets"):
+        for role in ("volume", "highlight_tets"):
             self.__remove_role_now(role)
 
         mapper = vtk.vtkDataSetMapper()
@@ -252,14 +273,7 @@ class SceneCtrl(QObject):
             arr.SetName("quality")
             ug.GetCellData().SetScalars(arr)
             ug.Modified()
-            lut = vtk.vtkLookupTable()
-            lut.SetNumberOfTableValues(256)
-            # hue 0 = red, 1/3 = green
-            lut.SetHueRange((0.0, 0.33) if bad_is_low else (0.33, 0.0))
-            lut.SetSaturationRange(0.85, 0.85)
-            lut.SetValueRange(0.95, 0.95)
-            lut.SetTableRange(lo, hi)
-            lut.Build()
+            lut = _quality_lut(lo, hi, bad_is_low)
             mapper.SetLookupTable(lut)
             mapper.SetScalarRange(lo, hi)
             mapper.SetScalarModeToUseCellData()
@@ -268,26 +282,46 @@ class SceneCtrl(QObject):
         self.__apply_visibility()
 
     @on_render_thread
-    def show_worst_tets(self, vertices, tetrahedra):
-        """Draw these tets in red and zoom to the first one; with the clip
-        plane on, move it so the first one sits right at the cut."""
+    def highlight_tets(self, vertices, tetrahedra, values=None, lo: float = 0.0,
+                       hi: float = 1.0, bad_is_low: bool = True, frame: bool = True):
+        """Draw these tets (worst first); with frame, frame them and, with the
+        clip plane on, move it so the first one sits right at the cut. With values (one
+        per tet) they get the red → green quality colors over [lo, hi],
+        otherwise the neutral highlight color, which is not on that scale.
+        No tets: remove the highlight."""
         V = np.asarray(vertices, dtype=np.float64)
         T = np.asarray(tetrahedra, dtype=np.int64).reshape(-1, 4)
         if len(T) == 0:
-            self.__remove_role_now("worst_tets")
+            self.__remove_role_now("highlight_tets")
             return
         faces = T[:, [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]].reshape(-1, 3)
-        self.__add_role_actor("worst_tets", _triangle_polydata(V, faces),
-                              color=(1.0, 0.1, 0.1), opacity=1.0, wireframe=False)
-        actor = self.__role_actors["worst_tets"]
+        self.__add_role_actor("highlight_tets", _triangle_polydata(V, faces),
+                              color=_HIGHLIGHT_COLOR, opacity=1.0, wireframe=False)
+        actor = self.__role_actors["highlight_tets"]
         actor.SetPickable(False)
-        actor.GetProperty().EdgeVisibilityOn()
-        actor.GetProperty().SetEdgeColor(0.3, 0.0, 0.0)
-        actor.GetProperty().SetLineWidth(2.0)
+        prop = actor.GetProperty()
+        prop.EdgeVisibilityOn()
+        prop.SetLineWidth(2.0)
+        mapper = actor.GetMapper()
+        if values is not None and len(values) == len(T):
+            arr = numpy_to_vtk(np.repeat(np.asarray(values, dtype=np.float64), 4), deep=True)
+            arr.SetName("quality")
+            mapper.GetInput().GetCellData().SetScalars(arr)
+            mapper.SetLookupTable(_quality_lut(lo, hi, bad_is_low))
+            mapper.SetScalarRange(lo, hi)
+            mapper.SetScalarModeToUseCellData()
+            mapper.ScalarVisibilityOn()
+            prop.SetEdgeColor(0.15, 0.15, 0.15)
+        else:
+            mapper.ScalarVisibilityOff()
+            prop.SetEdgeColor(0.1, 0.3, 0.3)
         # keep the highlight out of the volume clipping: it is meant to be
         # seen right at the cut
-        actor.GetMapper().RemoveAllClippingPlanes()
+        mapper.RemoveAllClippingPlanes()
 
+        if not frame:
+            self.__apply_visibility()
+            return
         P = V[T[0]]
         center = P.mean(axis=0)
         size = max(float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))), 1e-12)
@@ -295,9 +329,11 @@ class SceneCtrl(QObject):
             # whole-tet clipping keeps cells fully on the +normal side
             n = np.asarray(self.__clip.plane.GetNormal(), dtype=np.float64)
             self.__clip.move_to(center - n * size)
-        r = 8.0 * size
-        self.__renderer().ResetCamera(center[0] - r, center[0] + r, center[1] - r,
-                                      center[1] + r, center[2] - r, center[2] + r)
+        # frame all of them, but at least ~8 sizes of the first one around it
+        used = V[np.unique(T)]
+        lo = np.minimum(used.min(axis=0), center - 8.0 * size)
+        hi = np.maximum(used.max(axis=0), center + 8.0 * size)
+        self.__renderer().ResetCamera(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
         self.__apply_visibility()
 
     def __update_volume_surface_colors(self):
@@ -409,7 +445,7 @@ class SceneCtrl(QObject):
         with its boundary surface."""
         volume = self.__role_actors.get("volume")
         show_volume = self.__show_volume and volume is not None
-        for role in ("volume", "volume_surface", "worst_tets"):
+        for role in ("volume", "volume_surface", "highlight_tets"):
             if role in self.__role_actors:
                 self.__role_actors[role].SetVisibility(show_volume)
         hidden = self.__volume_opacity <= 0.0
@@ -428,14 +464,27 @@ class SceneCtrl(QObject):
     @on_render_thread
     def set_volume_opacity(self, opacity: float):
         """Opacity of the tets and their boundary (0 = hidden), so the
-        highlighted worst tets inside can be seen."""
+        highlighted tets inside can be seen."""
         self.__volume_opacity = min(max(float(opacity), 0.0), 1.0)
         self.__apply_visibility()
 
     @Slot(bool)
-    @on_render_thread
     def showVolume(self, show: bool):
-        self.__show_volume = bool(show)
+        """Meshing tab: show the tet mesh instead of the input surface."""
+        show = bool(show)
+        self.__set_show_volume(show)
+        if show != self.__volume_shown:
+            self.__volume_shown = show
+            self.volumeShownChanged.emit()
+
+    # The tet mesh is shown (Meshing tab), so overlays about it apply
+    @Property(bool, notify=volumeShownChanged)
+    def volumeShown(self) -> bool:
+        return self.__volume_shown
+
+    @on_render_thread
+    def __set_show_volume(self, show: bool):
+        self.__show_volume = show
         self.__apply_visibility()
 
     def reset_view_toggles(self):
@@ -462,7 +511,7 @@ class SceneCtrl(QObject):
     @on_render_thread
     def toggleWireframe(self, toggle):
         """Edges of every mesh shown: input surface, tets, tet mesh boundary,
-        result. Not the red worst-tet highlight or the wireframe-only helpers
+        result. Not the red tet highlight or the wireframe-only helpers
         (bounding box, sizing background)."""
         self.__wireframe = bool(toggle)
         for actor in (self.__actor, self.__result_actor):
@@ -527,7 +576,7 @@ class SceneCtrl(QObject):
             if role == "volume" and self.__volume_clip_filter is not None:
                 # Whole-tet clipping via cell filter, not planar mapper clip
                 actor.GetMapper().SetInputConnection(self.__volume_clip_filter.GetOutputPort())
-            elif role != "worst_tets":   # the highlight stays visible at the cut
+            elif role != "highlight_tets":   # the highlight stays visible at the cut
                 actor.GetMapper().AddClippingPlane(self.__clip.plane)
         if self.__result_actor:
             self.__result_actor.GetMapper().AddClippingPlane(self.__clip.plane)

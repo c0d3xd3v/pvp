@@ -19,7 +19,7 @@ Candidates, by practical value:
   least for bending).
 - Optional: a **time step estimate** Δt ≈ h_min / c with
   c = √(E / ρ) from user-entered material data, with the tets that limit it
-  shown like *Show worst*.
+  highlighted like a selected histogram bar.
 
 Cheap (NumPy over all tets, like the existing metrics) and not available
 from the shape metrics at all.

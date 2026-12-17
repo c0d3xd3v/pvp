@@ -29,7 +29,7 @@ Rectangle {
     // keep clicks on the panel away from the VTK view underneath
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
 
-    ColumnLayout {
+    RowLayout {
         id: content
         anchors.centerIn: parent
         spacing: 4
@@ -38,27 +38,30 @@ Rectangle {
             text: qsTr("Clip plane")
             color: "white"
             font.bold: true
-            Layout.alignment: Qt.AlignHCenter
+            Layout.rightMargin: 4
         }
 
+        // + on top, − below, one column per axis
         GridLayout {
-            columns: 2
-            rowSpacing: 0
-            columnSpacing: 4
+            columns: 3
+            rowSpacing: -6      // Material buttons carry their own vertical inset
+            columnSpacing: 2
 
             Repeater {
                 model: [
                     { label: "+x", axis: "x"  },
-                    { label: "−x", axis: "-x" },
                     { label: "+y", axis: "y"  },
-                    { label: "−y", axis: "-y" },
                     { label: "+z", axis: "z"  },
+                    { label: "−x", axis: "-x" },
+                    { label: "−y", axis: "-y" },
                     { label: "−z", axis: "-z" }
                 ]
                 delegate: Button {
                     required property var modelData
                     text: modelData.label
-                    Layout.preferredWidth: 48
+                    Layout.preferredWidth: 44
+                    leftPadding: 2
+                    rightPadding: 2
                     highlighted: root.currentAxis === modelData.axis
                     onClicked: {
                         root.currentAxis = modelData.axis

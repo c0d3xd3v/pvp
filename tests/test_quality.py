@@ -88,6 +88,16 @@ def test_histogram_clips_into_end_bins():
     assert counts.sum() == 4 and counts[0] == 1 and counts[-1] == 2
 
 
+def test_bin_index_matches_the_histogram():
+    rng = np.random.default_rng(1)
+    # random values plus the bin edges themselves and values outside the range
+    v = np.concatenate([rng.uniform(-50, 200, 5000), np.linspace(0, 90, 21), [-1.0, 91.0]])
+    for name in quality.MEASURES:
+        counts, _ = quality.histogram(name, v, 20)
+        idx = quality.bin_index(name, v, 20)
+        assert np.array_equal(np.bincount(idx, minlength=20), counts)
+
+
 def test_empty_mesh():
     m = quality.tet_metrics(np.zeros((0, 3)), np.zeros((0, 4), dtype=int))
     s = quality.summary(m)

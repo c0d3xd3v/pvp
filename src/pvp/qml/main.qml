@@ -114,6 +114,13 @@ ApplicationWindow {
 
     // Clip-plane axis buttons; shows itself while clipping is on.
     ClipPlanePanel {
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.margins: 12
+    }
+
+    // Legend of the tet coloring by quality; shows itself while it is on.
+    QualityColorBar {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         anchors.margins: 12

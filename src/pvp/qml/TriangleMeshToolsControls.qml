@@ -649,6 +649,9 @@ Item {
                         Layout.preferredHeight: 18
                     }
 
+                    // bin edges and axis values: at most 2 decimals, no trailing zeros
+                    function num(x) { return String(parseFloat(Number(x).toFixed(2))) }
+
                     function fmt(x) {
                         if (x === undefined) return "–"
                         return Math.abs(x) >= 10 ? Number(x).toFixed(1) : Number(x).toFixed(3)
@@ -680,9 +683,20 @@ Item {
                             Repeater {
                                 model: histo.bins
                                 delegate: Item {
+                                    id: bin
                                     required property var modelData
+                                    required property int index
+                                    readonly property bool anySelected: QualityCtrl.selectedFrom >= 0
+                                    readonly property bool selected: anySelected
+                                        && index >= QualityCtrl.selectedFrom && index <= QualityCtrl.selectedTo
                                     width: (histo.width - (histo.bins.length - 1)) / Math.max(histo.bins.length, 1)
                                     height: histo.height
+                                    // the selected bins' column, so a tiny bar still reads as selected
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: bin.selected
+                                        color: Qt.rgba(1, 1, 1, 0.12)
+                                    }
                                     Rectangle {
                                         anchors.bottom: parent.bottom
                                         width: parent.width
@@ -691,27 +705,42 @@ Item {
                                                 ? Math.max(2, modelData.fraction * parent.height) : 0
                                         color: modelData.poor ? Material.color(Material.Red)
                                                               : Material.accent
+                                        opacity: bin.anySelected && !bin.selected ? 0.35 : 1
                                     }
-                                    HoverHandler { id: binHover }
+                                    HoverHandler { id: binHover; cursorShape: Qt.PointingHandCursor }
+                                    // click: show this bin's tets (again: clear), Shift: extend to a range
+                                    TapHandler {
+                                        onTapped: (point) => QualityCtrl.clickBin(
+                                            bin.index, (point.modifiers & Qt.ShiftModifier) !== 0)
+                                    }
                                     ToolTip.visible: binHover.hovered
                                     ToolTip.text: modelData.lo.toFixed(2) + " … " + modelData.hi.toFixed(2)
                                                   + ": " + modelData.count + " tets"
+                                                  + "\nClick: show these tets · Shift+click: range"
                                 }
                             }
                         }
                     }
-                    RowLayout {
+                    // axis: the range ends and three values in between
+                    Item {
+                        id: histoAxis
                         Layout.fillWidth: true
                         Layout.topMargin: -4
+                        implicitHeight: 14
                         visible: QualityCtrl.available
-                        Label {
-                            text: histo.bins.length ? histo.bins[0].lo.toFixed(0) : ""
-                            opacity: 0.6; font.pixelSize: 11
-                        }
-                        Item { Layout.fillWidth: true }
-                        Label {
-                            text: histo.bins.length ? histo.bins[histo.bins.length - 1].hi.toFixed(0) : ""
-                            opacity: 0.6; font.pixelSize: 11
+                        readonly property real lo: QualityCtrl.colorScale.lo
+                        readonly property real hi: QualityCtrl.colorScale.hi
+                        Repeater {
+                            model: 5
+                            delegate: Label {
+                                required property int index
+                                readonly property real t: index / 4
+                                text: qualitySection.num(histoAxis.lo + (histoAxis.hi - histoAxis.lo) * t)
+                                opacity: 0.6; font.pixelSize: 11
+                                // centered under its value; the end labels stay inside
+                                x: Math.min(Math.max(t * histoAxis.width - width / 2, 0),
+                                            histoAxis.width - width)
+                            }
                         }
                     }
 
@@ -749,49 +778,53 @@ Item {
                             checked: QualityCtrl.colorByQuality
                             onToggled: QualityCtrl.colorByQuality = checked
                         }
-                        Item { Layout.fillWidth: true }
-                        Button {
-                            id: worstButton
-                            text: "Show worst"
-                            checkable: true
-                            // not onToggled: unchecking below (stale highlight) must
-                            // also make the mesh opaque again
-                            onCheckedChanged: checked ? QualityCtrl.showWorst() : QualityCtrl.clearWorst()
-                            ToolTip.text: "Draws the 10 worst tets in red and zooms to the worst; "
-                                          + "the rest of the mesh turns translucent. "
-                                          + "With the clip plane on, the cut moves to it."
-                            ToolTip.visible: hovered
-                            Connections {
-                                target: QualityCtrl
-                                // a new mesh or another measure: highlight is stale
-                                function onSummaryChanged() {
-                                    if (worstButton.checked) {
-                                        if (QualityCtrl.available) QualityCtrl.showWorst()
-                                        else worstButton.checked = false
-                                    }
-                                }
+                    }
+
+                    // Tets of the bins selected in the histogram (drawn in red)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: QualityCtrl.available
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            opacity: QualityCtrl.selectedFrom < 0 ? 0.7 : 1
+                            text: {
+                                var b = histo.bins, f = QualityCtrl.selectedFrom, t = QualityCtrl.selectedTo
+                                if (f < 0 || t >= b.length)
+                                    return "Click a bar to show its tets (Shift: range)"
+                                var n = QualityCtrl.selectedCount, all = qualitySection.s.tets || 0
+                                var pct = all ? 100 * n / all : 0
+                                return qualitySection.num(b[f].lo) + " – " + qualitySection.num(b[t].hi)
+                                       + ": " + n + " tets ("
+                                       + (pct > 0 && pct < 0.1 ? "< 0.1" : pct.toFixed(1)) + " %)"
                             }
+                        }
+                        Button {
+                            text: "Clear"
+                            flat: true
+                            visible: QualityCtrl.selectedFrom >= 0
+                            onClicked: QualityCtrl.clearSelection()
                         }
                     }
 
-                    // Mesh opacity around the worst tets; 0 hides it
+                    // Mesh opacity around the highlighted tets; 0 hides it
                     RowLayout {
                         Layout.fillWidth: true
-                        visible: worstButton.checked
+                        visible: QualityCtrl.selectedFrom >= 0
                         Label {
                             text: "Mesh opacity"
                             opacity: 0.7
                             Layout.preferredWidth: meshingTab.labelWidth
                         }
                         Slider {
-                            id: worstOpacitySlider
+                            id: highlightOpacitySlider
                             Layout.fillWidth: true
                             from: 0; to: 1; stepSize: 0.05
-                            value: QualityCtrl.worstOpacity
-                            onMoved: QualityCtrl.worstOpacity = value
+                            value: QualityCtrl.highlightOpacity
+                            onMoved: QualityCtrl.highlightOpacity = value
                         }
                         Label {
-                            text: Math.round(worstOpacitySlider.value * 100) + " %"
+                            text: Math.round(highlightOpacitySlider.value * 100) + " %"
                             Layout.preferredWidth: 36
                             horizontalAlignment: Text.AlignRight
                         }

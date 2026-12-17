@@ -50,6 +50,7 @@ void floatTetWild::edge_swapping(Mesh& mesh) {
     edges.clear();
 
     while (!es_queue.empty()) {
+        mesh.params.check_cancel();
         std::array<int, 2> v_ids = es_queue.top().v_ids;
         es_queue.pop();
 

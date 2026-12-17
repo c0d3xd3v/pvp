@@ -356,6 +356,7 @@ void floatTetWild::insert_triangles_aux(const std::vector<Vector3> &input_vertic
 //        }
 //        //fortest
 
+        mesh.params.check_cancel();
         int f_id = sorted_f_ids[i];
         if (is_face_inserted[f_id])
             continue;
@@ -1932,6 +1933,7 @@ bool floatTetWild::insert_boundary_edges(const std::vector<Vector3> &input_verti
     double time5 = 0;
     double time6 = 0;
     for (int I = 0; I < b_edge_infos.size(); I++) {
+        mesh.params.check_cancel();
         const auto &e = b_edge_infos[I].first;
         auto &n_f_ids = b_edge_infos[I].second;///it is sorted
         bool is_on_cut = is_on_cut_edges[I];

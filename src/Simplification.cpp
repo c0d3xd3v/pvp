@@ -412,6 +412,7 @@ void floatTetWild::collapsing(std::vector<Vector3>& input_vertices, std::vector<
 
     std::vector<int> safe_set;
     do {
+        params.check_cancel();
         build_edges();
         Mesh::one_ring_edge_set(edges, v_is_removed, f_is_removed, conn_fs, input_vertices, safe_set);
         cnt = 0;
@@ -462,6 +463,7 @@ void floatTetWild::collapsing(std::vector<Vector3>& input_vertices, std::vector<
     int fail_env = 0;
 
     while (!sm_queue.empty()) {
+        params.check_cancel();
         std::array<int, 2> v_ids = sm_queue.top().v_ids;
         Scalar old_weight = sm_queue.top().weight;
         sm_queue.pop();
@@ -522,6 +524,7 @@ void floatTetWild::swapping(std::vector<Vector3>& input_vertices, std::vector<Ve
 
     int cnt = 0;
     while (!sm_queue.empty()) {
+        params.check_cancel();
         int v1_id = sm_queue.top().v_ids[0];
         int v2_id = sm_queue.top().v_ids[1];
         sm_queue.pop();

@@ -65,6 +65,7 @@ void floatTetWild::edge_splitting(Mesh& mesh, const AABBWrapper& tree) {
     std::vector<bool> is_splittable(mesh.tets.size(), true);
     bool is_repush = true;
     while (!es_queue.empty()) {
+        mesh.params.check_cancel();
         std::array<int, 2> v_ids = es_queue.top().v_ids;
         es_queue.pop();
 

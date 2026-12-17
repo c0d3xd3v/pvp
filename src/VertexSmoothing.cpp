@@ -142,6 +142,7 @@ void floatTetWild::vertex_smoothing(Mesh& mesh, const AABBWrapper& tree){
     mesh.one_ring_vertex_sets(mesh.params.num_threads*2, concurrent_sets, serial_set);
 
     for(const auto &s : concurrent_sets){
+        mesh.params.check_cancel();
         tbb::parallel_for( size_t(0), size_t(s.size()), [&]( size_t i ){
         // for(int i = 0; i < s.size(); ++i)
             smooth_one(s[i]);

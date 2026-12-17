@@ -62,6 +62,12 @@ namespace floatTetWild {
         // reached), "stalled" (no improvement over the last iterations),
         // "max_its" or "stop_p"
         std::string opt_stop_reason;
+        // Optional cooperative cancel. Called from serial loops only (never
+        // inside a TBB region): one collapse/split/swap/insertion at a time,
+        // between smoothing sets and simplification rounds. To abort, the host
+        // throws from it; the mesh is then half-built and must be discarded.
+        std::function<void()> cancel_check;
+        void check_cancel() const { if (cancel_check) cancel_check(); }
         int opt_iterations = 0;     // optimization passes run
 
 #ifdef NEW_ENVELOPE

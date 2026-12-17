@@ -94,3 +94,55 @@ def test_run_summary_texts():
     assert "iteration limit 80" in summary([dict(base, stop_reason="max_its")])
     two = summary([dict(base, stop_reason="stalled"), dict(base, stop_reason="stop_energy")])
     assert two.splitlines()[0].startswith("Part 1: ") and two.splitlines()[1].startswith("Part 2: ")
+
+
+def test_cancel_before_the_run_is_not_lost(unit_cube):
+    # A cancel that comes while no fTetWild run is registered (between runs,
+    # during setup) aborts the next run of the job instead of vanishing.
+    from pvp.meshing.FTetWildMesher import MeshingCancelled
+    P, T, F = unit_cube
+    m = FTetWildMesher()
+    m.request_cancel()
+    with pytest.raises(MeshingCancelled):
+        m.mesh(P, F, {})
+    m.reset_cancel()      # next job
+    assert len(m.mesh(P, F, {}).tetrahedra) > 0
+
+
+def test_cancel_stops_within_a_stage():
+    # Fine sphere: fTetWild spends seconds in single stages (triangle
+    # insertion, the collapse pass before the first optimizer iteration)
+    # that used to run to their end before a cancel was seen.
+    import threading
+    import time
+    from pvp.meshing.FTetWildMesher import MeshingCancelled
+    vtk = pytest.importorskip("vtk")
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    s = vtk.vtkSphereSource()
+    s.SetThetaResolution(150)
+    s.SetPhiResolution(150)
+    s.Update()
+    V = vtk_to_numpy(s.GetOutput().GetPoints().GetData()).astype(np.float64)
+    F = vtk_to_numpy(s.GetOutput().GetPolys().GetConnectivityArray()).reshape(-1, 3)
+    m = FTetWildMesher()
+    stages, out = [], {}
+
+    def run():
+        try:
+            m.mesh(V, F, {"ideal_edge_length": 0.01}, progress=lambda st, *a: stages.append(st))
+            out["r"] = "finished"
+        except MeshingCancelled:
+            out["r"] = "cancelled"
+        out["t"] = time.monotonic()
+
+    th = threading.Thread(target=run)
+    th.start()
+    deadline = time.monotonic() + 120
+    while not any(st.startswith("Inserting") for st in stages) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    m.request_cancel()
+    th.join()
+    assert out["r"] == "cancelled"
+    assert out["t"] - t0 < 1.0

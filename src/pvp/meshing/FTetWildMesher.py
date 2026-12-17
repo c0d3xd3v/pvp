@@ -39,6 +39,9 @@ class FTetWildMesher:
         # request_cancel runs on the GUI thread; mesh() runs on the worker.
         self._cancel_lock = threading.Lock()
         self._current_wrapper = None
+        # A request that came while no wrapper was running (between runs,
+        # before the first one): the next _run of this job aborts at once.
+        self._cancel_pending = False
 
     _STAGE_LABEL = {
         "preprocessing":      "Preprocessing…",
@@ -223,6 +226,8 @@ class FTetWildMesher:
         """load(), tetrahedralize, return (tris, tets, nodes); cancellable."""
         import pyFloatTetwildWrapper as pyftw
         with self._cancel_lock:
+            if self._cancel_pending:
+                raise MeshingCancelled()
             self._current_wrapper = w
         try:
             load()
@@ -237,10 +242,17 @@ class FTetWildMesher:
             with self._cancel_lock:
                 self._current_wrapper = None
 
-    def request_cancel(self) -> bool:
-        """Signal the running mesh() call to abort at the next progress tick.
-        Safe to call from any thread; no-op if nothing is running."""
+    def reset_cancel(self):
+        """Forget an earlier request; call before starting a job."""
         with self._cancel_lock:
+            self._cancel_pending = False
+
+    def request_cancel(self) -> bool:
+        """Abort the running mesh() call at its next cancel checkpoint (inside
+        fTetWild's loops, well under a second), or the next one this job
+        starts. Safe to call from any thread."""
+        with self._cancel_lock:
+            self._cancel_pending = True
             w = self._current_wrapper
         if w is None:
             return False

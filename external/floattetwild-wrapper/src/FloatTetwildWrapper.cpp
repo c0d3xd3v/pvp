@@ -213,6 +213,13 @@ public:
         mesh->params.ideal_edge_length_rel = ideal_edge_length_rel;
         mesh->params.eps_rel = eps_rel;
         mesh->params.disable_filtering = disable_filtering;
+        // Cancel checkpoints inside fTetWild's long loops (simplification,
+        // triangle insertion, every collapse/split/swap): without them a
+        // request waited for the end of the stage, minutes on large inputs.
+        mesh->params.cancel_check = [this] {
+            if (cancel_requested.load(std::memory_order_acquire))
+                throw FTetWildWrapper::Cancelled();
+        };
         if (has_sizing_field) {
             mesh->params.apply_sizing_field = true;
             mesh->params.V_sizing_field = sizing_V;

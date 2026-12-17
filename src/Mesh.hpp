@@ -29,9 +29,23 @@ namespace floatTetWild {
 class Random
 {
 public:
-    static int next(int min, int max)
+    // One generator per process: without seed() every run continues the
+    // sequence of the previous one, so a host that meshes several times
+    // (the Python wrapper) got results that depended on the runs before.
+    static std::mt19937& generator()
     {
         static std::mt19937 gen(42);
+        return gen;
+    }
+
+    static void seed(unsigned s = 42)
+    {
+        generator().seed(s);
+    }
+
+    static int next(int min, int max)
+    {
+        auto& gen = generator();
         int res = (gen()-std::mt19937::min())/double(std::mt19937::max()-std::mt19937::min())*(max-min)+min;
 
         return res;

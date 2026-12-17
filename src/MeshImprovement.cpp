@@ -156,6 +156,11 @@ void floatTetWild::optimization(const std::vector<Vector3> &input_vertices, cons
     int cnt_increase_epsilon = mesh.params.stage - 1;
     mesh.params.opt_stop_reason = "max_its";
     mesh.params.opt_iterations = 0;
+    // The energy target alone could end the loop before the first pass when
+    // the initial mesh is already good enough; the edge length was then never
+    // applied (no splitting at all: fine settings gave hardly more tets than
+    // coarse ones, depending on chance). One pass splits every edge longer
+    // than the target, so the target only counts from the second check on.
     for (int it = 0; it < mesh.params.max_its; it++) {
         if (mesh.is_input_all_inserted)
             it_after_al_inserted++;
@@ -166,7 +171,7 @@ void floatTetWild::optimization(const std::vector<Vector3> &input_vertices, cons
             mesh.params.progress_callback("optimizing", it, mesh.params.max_its,
                                           (double)max_energy,
                                           mesh.get_v_num(), mesh.get_t_num());
-        if (max_energy <= mesh.params.stop_energy && mesh.is_input_all_inserted) {
+        if (it > 0 && max_energy <= mesh.params.stop_energy && mesh.is_input_all_inserted) {
             mesh.params.opt_stop_reason = "stop_energy";
             break;
         }

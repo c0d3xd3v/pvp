@@ -27,6 +27,8 @@
 
 void floatTetWild::simplify(std::vector<Vector3>& input_vertices, std::vector<Vector3i>& input_faces, std::vector<int>& input_tags,
         const AABBWrapper& tree, const Parameters& params, bool skip_simplify) {
+    // Same collapse order in every run, whatever ran before in this process
+    Random::seed();
 
     remove_duplicates(input_vertices, input_faces, input_tags, params);
     if (skip_simplify)

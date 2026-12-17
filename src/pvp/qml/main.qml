@@ -112,6 +112,13 @@ ApplicationWindow {
         anchors.margins: 12
     }
 
+    // Clip-plane axis buttons; shows itself while clipping is on.
+    ClipPlanePanel {
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.margins: 12
+    }
+
     // Loading / saving / exporting in the background: modal, so nothing the
     // job reads can be edited meanwhile. Shown after a short delay to avoid
     // flashing for small files. Deliberately no spinner: a 60 fps animation

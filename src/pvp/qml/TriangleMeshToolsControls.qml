@@ -754,8 +754,11 @@ Item {
                             id: worstButton
                             text: "Show worst"
                             checkable: true
-                            onToggled: checked ? QualityCtrl.showWorst() : QualityCtrl.clearWorst()
-                            ToolTip.text: "Draws the 10 worst tets in red and zooms to the worst. "
+                            // not onToggled: unchecking below (stale highlight) must
+                            // also make the mesh opaque again
+                            onCheckedChanged: checked ? QualityCtrl.showWorst() : QualityCtrl.clearWorst()
+                            ToolTip.text: "Draws the 10 worst tets in red and zooms to the worst; "
+                                          + "the rest of the mesh turns translucent. "
                                           + "With the clip plane on, the cut moves to it."
                             ToolTip.visible: hovered
                             Connections {
@@ -768,6 +771,29 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // Mesh opacity around the worst tets; 0 hides it
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: worstButton.checked
+                        Label {
+                            text: "Mesh opacity"
+                            opacity: 0.7
+                            Layout.preferredWidth: meshingTab.labelWidth
+                        }
+                        Slider {
+                            id: worstOpacitySlider
+                            Layout.fillWidth: true
+                            from: 0; to: 1; stepSize: 0.05
+                            value: QualityCtrl.worstOpacity
+                            onMoved: QualityCtrl.worstOpacity = value
+                        }
+                        Label {
+                            text: Math.round(worstOpacitySlider.value * 100) + " %"
+                            Layout.preferredWidth: 36
+                            horizontalAlignment: Text.AlignRight
                         }
                     }
                 }

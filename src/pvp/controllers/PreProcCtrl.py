@@ -157,16 +157,14 @@ class PreProcCtrl(QObject):
 
     # --- opening files / meshing result ------------------------------------
 
-    def open_file(self, kind: str, file_path: str, scale: float = 1.0, on_loaded=None,
-                  curvature_safety: float | None = None) -> bool:
+    def open_file(self, kind: str, file_path: str, scale: float = 1.0, on_loaded=None) -> bool:
         """Load a surface/CAD/volume/project file in the background; on success
         it replaces the project and on_loaded() runs (GUI thread). The
         current project stays untouched if reading fails. scale: STL/OBJ unit
-        to mm; curvature_safety: STEP/IGES accuracy (None = default)."""
+        to mm."""
         readers = {
             "surface": lambda: project_ops.read_surface_project(file_path, scale),
-            "cad":     lambda: project_ops.read_cad_project(file_path, *(
-                [curvature_safety] if curvature_safety else [])),
+            "cad":     lambda: project_ops.read_cad_project(file_path),
             "volume":  lambda: project_ops.read_volume_project(file_path),
             "project": lambda: project_ops.read_project_file(file_path),
         }
@@ -305,6 +303,7 @@ class PreProcCtrl(QObject):
             return
         self.__component_picking = enabled
         self.__scene_ctrl.set_component_hover(enabled)
+        self.__scene_ctrl.show_unmeshed(enabled)
         if not enabled and self.__hover_part >= 0:
             self.__hover_part = -1
             self.__scene_ctrl.clear_preview()

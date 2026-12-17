@@ -19,6 +19,21 @@ def signed_volume(V, F):
     return np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6
 
 
+def distance_to_mapped_face(project, V, F, face_map):
+    """Distance of each boundary centroid to the project CAD face its
+    triangle was mapped to (the project surface is coarse: few triangles
+    per face, so their centroids may be far away)."""
+    import igl
+    S, cad = project.surface, project.surface_cad_faces
+    C = V[F].mean(axis=1)
+    d = np.zeros(len(F))
+    for f in np.unique(cad[face_map]):
+        rows = np.flatnonzero(cad[face_map] == f)
+        d[rows] = np.sqrt(igl.point_mesh_squared_distance(
+            C[rows], S.vertices, S.triangles[cad == f])[0])
+    return d
+
+
 @pytest.fixture
 def box_and_cylinder(tmp_path):
     """A 10 mm cube with a cylinder (r 3, h 5) standing on it, glued."""
@@ -66,9 +81,7 @@ def test_conforming_two_bodies(box_and_cylinder):
     # lying on it
     cad = project.surface_cad_faces[face_map]
     S = project.surface
-    c_new = V[F].mean(axis=1)
-    c_old = S.vertices[S.triangles[face_map]].mean(axis=1)
-    assert np.percentile(np.linalg.norm(c_new - c_old, axis=1), 99) < 2.0
+    assert distance_to_mapped_face(project, V, F, face_map).max() < 0.2
     # all CAD faces but the contact disc (z = 10, r <= 3), which is interior
     # now; the STEP round trip may have split it into one face per solid
     C = S.vertices[S.triangles].mean(axis=1)
@@ -118,6 +131,45 @@ def test_sizing_point_refines(box_and_cylinder):
     assert len(fine.tetrahedra) > len(plain.tetrahedra)
 
 
+def test_components_must_be_the_solids(box_and_cylinder):
+    """A project whose labels aren't the solid order (older pvp: by size)
+    fails instead of meshing the wrong solid."""
+    project = box_and_cylinder
+    project.set_components(1 - project.surface_components)
+    with pytest.raises(ValueError, match="open the STEP/IGES file again"):
+        run(project)
+
+
+def test_ftetwild_meshes_a_fine_surface_of_the_cad(box_and_cylinder):
+    """fTetWild on STEP input: Netgen's fine surface mesh first, regions =
+    solids, boundary mapped onto the project surface per CAD face."""
+    pytest.importorskip("pyFloatTetwildWrapper")
+    from pvp.meshing.FTetWildMesher import FTetWildMesher
+    from pvp.services import cad_input
+    project = box_and_cylinder
+    s = project.surface
+    bodies = multibody.body_faces(project.surface_components, project.meshed_components)
+    mesher = FTetWildMesher()
+    params = {p.name: p.default for p in mesher.param_schema(s.bbox_diagonal())}
+    params["ideal_edge_length"] = 2.0
+    result, face_map, regions = cad_input.mesh_fine(
+        mesher, project.source_name, project.source_bytes, s.vertices, s.triangles,
+        project.surface_components, project.surface_cad_faces, bodies, params,
+        multibody.CONFORMING, 5.0)
+    V, T, F = result.vertices, result.tetrahedra, result.triangles
+    vol = tet_volume(V, T)
+    assert vol.sum() == pytest.approx(1000 + np.pi * 9 * 5, rel=1e-2)
+    assert len(face_map) == len(F)
+    for label, _ in bodies:
+        assert vol[regions == label].sum() == pytest.approx(body_volume(project, label), rel=3e-2)
+    assert distance_to_mapped_face(project, V, F, face_map).max() < 0.2
+    c_new = V[F].mean(axis=1)
+    # the cylinder's mantle maps onto the mantle
+    r = np.hypot(c_new[:, 0] - 5, c_new[:, 1] - 5)
+    mantle = (c_new[:, 2] > 10.5) & (c_new[:, 2] < 14.5) & (r > 2.5)
+    assert len(np.unique(project.surface_cad_faces[face_map[mantle]])) == 1
+
+
 def test_presets_cover_schema():
     m = NetgenCadMesher()
     names = {p.name for p in m.param_schema(100.0)}
@@ -159,6 +211,8 @@ def test_controller_offers_and_runs_netgen_for_cad(qapp, box_and_cylinder):
     ctrl.mesher = "FloatTetwild"
     pre.sessionChanged.emit()
     assert ctrl.mesher == "FloatTetwild"
+    # fTetWild on STEP input: the accuracy of its fine CAD surface mesh
+    assert "cad_curvature_safety" in [p["name"] for p in ctrl.schema]
     ctrl.mesher = "Netgen (CAD)"
 
     values = {p["key"]: p["values"] for p in ctrl.presets}["coarse"]
@@ -181,3 +235,4 @@ def test_controller_offers_and_runs_netgen_for_cad(qapp, box_and_cylinder):
     project.start("plain", Mesh(vertices=s.vertices, triangles=s.triangles))
     pre.sessionChanged.emit()
     assert ctrl.meshers == ["FloatTetwild"] and ctrl.mesher == "FloatTetwild"
+    assert "cad_curvature_safety" not in [p["name"] for p in ctrl.schema]

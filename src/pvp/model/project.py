@@ -49,10 +49,12 @@ class Project:
     sizing_background_key: tuple | None = None
 
     def start(self, name: str, surface: Mesh, source_path: str | None = None,
-              cad_faces=None):
+              cad_faces=None, components=None):
         """Replace everything with a new input surface. With source_path the
         input file is embedded; without it the previous source is kept.
-        cad_faces: CAD face per triangle (STEP/IGES input)."""
+        cad_faces: CAD face per triangle (STEP/IGES input); components: label
+        per triangle (default: the connected components; STEP/IGES: the
+        solid, which the CAD meshers rely on)."""
         self.name = name
         self.surface, self.volume, self.volume_face_map, self.background = surface, None, None, None
         self.surface_cad_faces = None
@@ -64,7 +66,8 @@ class Project:
         self.volume_regions = None
         self.sizing_points, self.sizing_growth = [], DEFAULT_GROWTH
         self.sizing_background = self.sizing_background_key = None
-        self.set_components(component_labels(surface.triangles))
+        self.set_components(component_labels(surface.triangles) if components is None
+                            else components)
         if source_path is not None:
             p = Path(source_path)
             self.source_name, self.source_bytes = p.name, p.read_bytes()

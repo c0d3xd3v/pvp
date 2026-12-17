@@ -5,7 +5,7 @@ tolerance, Netgen meshes the B-rep itself: CAD edges first, then the faces,
 then the volume. Feature edges stay exact and the element size follows the
 curvature and small details of the CAD.
 
-Bodies: each solid of the file is one component of the imported surface
+Bodies: solid i of the file is component i of the imported surface
 (fileio/readers.read_cad). Only the solids of the checked components are
 meshed. "conforming" glues them first (one mesh, shared nodes on contact
 faces), "per_body" meshes each solid on its own (duplicated nodes there).
@@ -15,10 +15,9 @@ fTetWild's sizing field they only refine: the max. edge length stays an upper
 bound everywhere.
 """
 import math
-import tempfile
 import threading
 import time
-from pathlib import Path
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -36,6 +35,34 @@ _PRESETS = [
 ]
 
 _POLL_SECONDS = 0.25
+
+
+@contextmanager
+def netgen_progress(progress, prefix=""):
+    """Report Netgen's status (stage, percent) while the block runs; Netgen
+    releases the GIL while meshing, so a thread can poll it."""
+    if progress is None:
+        yield
+        return
+    import netgen.libngpy._meshing as lm
+    done = threading.Event()
+
+    def poll():
+        while not done.wait(_POLL_SECONDS):
+            try:
+                stage, pct = lm._GetStatus()
+            except Exception:
+                return
+            if stage:
+                progress(f"{prefix}{stage}", float(pct) / 100.0, math.nan, -1, -1)
+
+    poller = threading.Thread(target=poll, daemon=True)
+    poller.start()
+    try:
+        yield
+    finally:
+        done.set()
+        poller.join()
 
 
 class NetgenCadMesher:
@@ -79,6 +106,10 @@ class NetgenCadMesher:
                               "optsteps3d": opt})
                 for key, label, edge, grading, curv, seg, opt in _PRESETS]
 
+    def reset_cancel(self):
+        """Forget an earlier request; call before starting a job."""
+        self._cancel.clear()
+
     def request_cancel(self):
         # Netgen can't be interrupted; the request is honoured between runs
         # and the result of the running one is dropped
@@ -108,29 +139,26 @@ class NetgenCadMesher:
 
         Returns (MeshingResult, face map, regions) like multibody.mesh_bodies."""
         import netgen.occ as occ
-        from pvp.services import multibody
+        from pvp.services import cad_input, multibody
 
-        self._cancel.clear()
         SV = np.asarray(surface_vertices, dtype=np.float64)
         SF = np.asarray(surface_triangles, dtype=np.int64)
         labels = np.asarray(surface_components, dtype=np.int64)
         wanted = {int(label) for label, _ in bodies}
 
         self._note(progress, "Reading CAD…")
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / ("input" + Path(cad_name).suffix.lower())
-            path.write_bytes(cad_bytes)
-            shape = occ.OCCGeometry(str(path)).shape
+        with cad_input.cad_file(cad_name, cad_bytes) as path:
+            shape = occ.OCCGeometry(path).shape
         solids = list(shape.solids)
         if not solids:
             raise ValueError("The CAD file contains no solids (only surfaces): "
                              "mesh it with FloatTetwild")
-
-        # Which component each solid became on import
-        comp_of = [self._component_of(s, SV, SF, labels) for s in solids]
-        chosen = [(c, s) for c, s in zip(comp_of, solids) if c in wanted]
-        if not chosen:
-            raise ValueError("None of the checked parts matches a solid of the CAD file")
+        # component i is solid i (read_cad); open shells come after the solids
+        if wanted - set(range(len(solids))):
+            raise ValueError("Netgen (CAD) meshes solids only: uncheck the open surfaces "
+                             "or mesh with FloatTetwild")
+        cad_input.check_solid_labels(cad_input.solid_boxes(solids), SV, SF, labels, wanted)
+        chosen = [(c, solids[c]) for c in sorted(wanted)]
 
         if mode == multibody.PER_BODY and len(chosen) > 1:
             jobs = [([c], s) for c, s in chosen]
@@ -171,7 +199,7 @@ class NetgenCadMesher:
         F, tri_label, tri_face = np.vstack(Fs), np.concatenate(FLs), np.concatenate(FFs)
 
         self._note(progress, "Transferring boundaries…")
-        face_map = self._face_map(SV, SF, labels, cad_faces, V, F, tri_label, tri_face)
+        face_map = cad_input.cad_face_map(SV, SF, labels, cad_faces, V, F, tri_label, tri_face)
         result = MeshingResult(vertices=V, triangles=F.astype(np.int32),
                                tetrahedra=T.astype(np.int32), runs=runs)
         return result, face_map, (R.astype(np.int32) if len(bodies) > 1 else None)
@@ -184,10 +212,7 @@ class NetgenCadMesher:
             progress(label, fraction, math.nan, -1, -1)
 
     def _generate(self, geo, params, sizing_points, progress, prefix):
-        """Run Netgen; its status is polled for the progress bar (Netgen
-        releases the GIL while meshing)."""
         import netgen.meshing as ngm
-        import netgen.libngpy._meshing as lm
 
         mp = ngm.MeshingParameters(
             maxh=float(params.get("ideal_edge_length", 1e10)),
@@ -198,21 +223,7 @@ class NetgenCadMesher:
         for pos, size in sizing_points:
             mp.RestrictH(float(pos[0]), float(pos[1]), float(pos[2]), float(size))
 
-        done = threading.Event()
-
-        def poll():
-            while not done.wait(_POLL_SECONDS):
-                try:
-                    stage, pct = lm._GetStatus()
-                except Exception:
-                    return
-                if stage:
-                    self._note(progress, f"{prefix}{stage}", float(pct) / 100.0)
-
-        poller = threading.Thread(target=poll, daemon=True)
-        if progress is not None:
-            poller.start()
-        try:
+        with netgen_progress(progress, prefix):
             try:
                 return geo.GenerateMesh(mp=mp)
             except Exception:
@@ -220,10 +231,6 @@ class NetgenCadMesher:
                 self._note(progress, f"{prefix}Healing CAD…")
                 geo.Heal()
                 return geo.GenerateMesh(mp=mp)
-        finally:
-            done.set()
-            if poller.is_alive():
-                poller.join()
 
     @staticmethod
     def _extract(mesh):
@@ -258,28 +265,6 @@ class NetgenCadMesher:
         return V, T, dom, F[outer], F_dom[outer], fi[outer] - 1
 
     @staticmethod
-    def _component_of(solid, SV, SF, labels) -> int:
-        """Component of the imported surface that a solid's surface lies on:
-        majority vote over the centroids of a coarse surface mesh of it (a
-        face shared with a neighbour votes for both, its other faces don't)."""
-        import netgen.occ as occ
-        import netgen.meshing as ngm
-        import igl
-        bb = solid.bounding_box
-        diag = float(np.linalg.norm(np.array(list(bb[1])) - np.array(list(bb[0]))))
-        m = occ.OCCGeometry(solid).GenerateMesh(maxh=max(diag / 4, 1e-9), curvaturesafety=1.0,
-                                                perfstepsend=ngm.MeshingStep.MESHSURFACE)
-        P = np.array([list(p.p) for p in m.Points()], dtype=np.float64)
-        tris = np.array([[v.nr - 1 for v in e.vertices] for e in m.Elements2D()],
-                        dtype=np.int64).reshape(-1, 3)
-        if len(tris) == 0:
-            return -1
-        centroids = P[tris].mean(axis=1)
-        _, nearest, _ = igl.point_mesh_squared_distance(centroids, SV, SF)
-        votes = labels[np.asarray(nearest, dtype=np.int64)]
-        return int(np.bincount(votes).argmax())
-
-    @staticmethod
     def _domain_labels(V, T, dom, SV, SF, labels, comps) -> np.ndarray:
         """Component label per Netgen domain (index = domain number), by the
         winding number of sample tet centroids w.r.t. each component."""
@@ -296,27 +281,3 @@ class NetgenCadMesher:
             w = [igl.fast_winding_number(SV, SF[labels == comp], c).mean() for comp in comps]
             lut[d] = comps[int(np.argmax(w))]
         return lut
-
-    @staticmethod
-    def _face_map(SV, SF, labels, cad_faces, V, F, tri_label, tri_face) -> np.ndarray:
-        """Input triangle per boundary triangle. Each meshed CAD face first
-        finds its imported CAD face (majority of the closest triangles), then
-        its triangles search only that face: near CAD edges the closest
-        triangle could otherwise belong to the neighbouring face."""
-        from pvp.services.boundary_transfer import closest_cells
-        face_map = np.full(len(F), -1, dtype=np.int64)
-        keys = np.stack([tri_label, tri_face], axis=1)
-        for label, face in np.unique(keys, axis=0):
-            mine = np.flatnonzero((tri_label == label) & (tri_face == face))
-            cand = np.flatnonzero(labels == label)
-            if len(cand) == 0:
-                continue
-            hit = cand[closest_cells(SV, SF[cand], V, F[mine])]
-            if cad_faces is not None:
-                best = np.bincount(cad_faces[hit]).argmax()
-                same = cand[cad_faces[cand] == best]
-                hit = same[closest_cells(SV, SF[same], V, F[mine])]
-            face_map[mine] = hit
-        if np.any(face_map < 0):
-            raise ValueError(f"{int(np.sum(face_map < 0))} boundary triangles belong to no body")
-        return face_map

@@ -14,7 +14,7 @@ QML_FILES = [
     "main.qml", "SidePage.qml", "ToolbarPage.qml", "ExportDialog.qml",
     "OpenMeshFileDialog.qml", "SolutionControl.qml",
     "TriangleMeshRenderingControls.qml", "TriangleMeshToolsControls.qml",
-    "MeshingStatusPanel.qml", "NumberSpin.qml", "Section.qml",
+    "MeshingStatusPanel.qml", "ClipPlanePanel.qml", "NumberSpin.qml", "Section.qml",
     "partitioning/PartitionList.qml",
 ]
 
@@ -67,7 +67,7 @@ def _check_step():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "box.step")
         occ.Box((0, 0, 0), (10, 20, 30)).WriteStep(path)
-        surface, cad_faces = read_cad(path)
+        surface, cad_faces, solids = read_cad(path)
         data = open(path, "rb").read()
     if len(np.unique(cad_faces)) != 6 or not np.allclose(surface.vertices.max(0), [10, 20, 30]):
         raise RuntimeError(f"STEP box read as {len(np.unique(cad_faces))} faces, "
@@ -78,8 +78,7 @@ def _check_step():
     from pvp.meshing.NetgenCadMesher import NetgenCadMesher
     m = NetgenCadMesher()
     params = dict(m.presets(surface.bbox_diagonal())[0][2])
-    labels = np.zeros(len(surface.triangles), dtype=np.int32)
-    r, face_map, _ = m.mesh_cad("box.step", data, surface.vertices, surface.triangles, labels,
+    r, face_map, _ = m.mesh_cad("box.step", data, surface.vertices, surface.triangles, solids,
                                 cad_faces, [(0, np.arange(len(surface.triangles)))], params,
                                 progress=lambda *a: None)
     a, b, c, d = (r.vertices[r.tetrahedra[:, i]] for i in range(4))

@@ -139,9 +139,114 @@ def read_mesh(path: str, scale: float = 1.0) -> Mesh | ResultMesh:
     raise ValueError(f"unsupported file: {path}")
 
 
-# Netgen surface mesh size for CAD files, relative to the bounding box
-# diagonal. Only the input surface for the mesher: it must follow the
-# geometry, the tet edge length is set when meshing.
+def _unique_faces(shape) -> dict:
+    """CAD face -> index, in the order OpenCascade's explorer meets them
+    (a face shared by two solids once; shapes compare with IsSame)."""
+    index = {}
+    for f in shape.faces:
+        if f not in index:
+            index[f] = len(index)
+    return index
+
+
+def _tessellate(shape):
+    """OpenCascade's own triangulation (BRepMesh, as CAD viewers show it) of
+    `shape`: (corners (n, 3, 3), face index per triangle in _unique_faces
+    order). Faces are oriented as `shape` first uses them."""
+    d = shape._webgui_data()      # netgen: BRepMesh plus the triangles per face
+    p = [np.asarray(d["Bezier_trig_points"][k], dtype=np.float64).reshape(-1, 4)
+         for k in range(3)]
+    return np.stack([q[:, :3] for q in p], axis=1), p[0][:, 3].astype(np.int64)
+
+
+def _closed_body(corners, tol):
+    """Weld a solid's triangles (the faces share their edge nodes); returns
+    (vertices, triangles, kept triangle mask, closed and outward?)."""
+    import igl
+    flat = corners.reshape(-1, 3)
+    V, _, _, F = igl.remove_duplicate_vertices(flat, np.arange(len(flat)).reshape(-1, 3), tol)
+    V = np.asarray(V, dtype=np.float64)
+    F = np.asarray(F, dtype=np.int64).reshape(-1, 3)
+    ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])
+    F = F[ok]
+    # closed and consistently oriented: every directed edge once, and its
+    # reverse as well
+    e = F[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+    n = len(V)
+    key, rev = np.sort(e[:, 0] * n + e[:, 1]), np.sort(e[:, 1] * n + e[:, 0])
+    closed = bool(np.all(key[1:] != key[:-1])) and np.array_equal(key, rev)
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    outward = np.einsum("ij,ij->i", a, np.cross(b, c)).sum() > 0
+    return V, F, ok, closed and outward
+
+
+def read_cad(path: str) -> tuple[Mesh, np.ndarray, np.ndarray]:
+    """STEP/IGES (OpenCascade reads it in mm): the triangulation a CAD viewer
+    shows, fast and coarse; the mesher works on the CAD itself. Returns the
+    surface, the CAD face (0-based) and the solid (0-based, file order) of
+    each triangle.
+
+    Every solid gets its own copy of its boundary, oriented outwards, like a
+    multi-solid STL: a face shared by two solids appears once per solid.
+    Faces outside any solid (open shells) form one more part at the end."""
+    import netgen.occ as occ
+    shape = occ.OCCGeometry(path).shape
+    solids = list(shape.solids)
+    if not solids and not shape.faces:
+        raise ValueError(f"{path} contains no geometry")
+    face_id = _unique_faces(shape)
+    bb = shape.bounding_box
+    diag = float(np.linalg.norm(np.array(list(bb[1])) - np.array(list(bb[0]))))
+    tol = max(diag, 1.0) * 1e-9
+
+    # Every face once: a face shared by two solids is oriented for the first
+    # (the explorer meets the solids in order), so the later one flips it
+    corners, face_of = _tessellate(shape)
+    tris_of = np.split(np.argsort(face_of, kind="stable"),
+                       np.cumsum(np.bincount(face_of, minlength=len(face_id)))[:-1])
+    owner = {}
+    parts = []
+    for i, solid in enumerate(solids):
+        faces = [face_id[f] for f in _unique_faces(solid)]
+        flip = np.array([owner.setdefault(f, i) != i for f in faces], dtype=bool)
+        parts.append((solid, faces, flip))
+    loose = [f for f, k in face_id.items() if k not in owner]
+    if loose:
+        parts.append((occ.Compound(loose), [face_id[f] for f in loose],
+                      np.zeros(len(loose), dtype=bool)))
+
+    blocks_v, blocks_f, blocks_face, blocks_solid, offset = [], [], [], [], 0
+    for i, (part, faces, flip) in enumerate(parts):
+        rows = [tris_of[f] for f in faces]
+        tri = np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
+        if len(tri) == 0:
+            continue
+        c = corners[tri].copy()
+        flipped = np.repeat(flip, [len(r) for r in rows])
+        c[flipped] = c[flipped][:, ::-1]
+        ids = face_of[tri]
+        V, F, ok, good = _closed_body(c, tol)
+        if not good and flip.any():
+            # the flipped shared faces didn't fit: the solid's own
+            # triangulation is oriented for it (meshes its faces once more).
+            # Without shared faces it would be the same triangulation.
+            c, local = _tessellate(part)
+            V, F, ok, _ = _closed_body(c, tol)
+            ids = np.asarray(faces, dtype=np.int64)[local]
+        blocks_v.append(V)
+        blocks_f.append(F + offset)
+        blocks_face.append(ids[ok])
+        blocks_solid.append(np.full(len(F), i, dtype=np.int32))
+        offset += len(V)
+    if not blocks_f or offset == 0:
+        raise ValueError(f"OpenCascade produced no triangles for {path}")
+    return (Mesh(vertices=np.vstack(blocks_v), triangles=np.vstack(blocks_f)),
+            np.concatenate(blocks_face).astype(np.int32), np.concatenate(blocks_solid))
+
+
+# Netgen surface mesh size for fTetWild's CAD input, relative to the
+# bounding box diagonal: it must follow the geometry, the tet edge length is
+# set by fTetWild.
 CAD_MAXH_FRACTION = 1 / 10
 # Accuracy of curved faces: Netgen keeps the edge length below
 # radius / curvature_safety, so the chordal deviation is a fixed fraction of
@@ -151,19 +256,19 @@ CAD_MAXH_FRACTION = 1 / 10
 DEFAULT_CAD_CURVATURE_SAFETY = 8.0
 
 
-def read_cad(path: str, curvature_safety: float = DEFAULT_CAD_CURVATURE_SAFETY
-             ) -> tuple[Mesh, np.ndarray]:
-    """STEP/IGES: Netgen's surface mesh of the B-rep (OpenCascade reads it in
-    mm). Returns the surface and the CAD face (0-based) of each triangle.
-    curvature_safety: higher = curved faces follow the CAD more closely.
-
-    Every solid gets its own copy of its boundary, oriented outwards, like a
-    multi-solid STL: a face shared by two solids appears once per solid, so
-    the solids become separate components (bodies)."""
+def read_cad_fine(path: str, curvature_safety: float = DEFAULT_CAD_CURVATURE_SAFETY
+                  ) -> tuple[Mesh, np.ndarray, np.ndarray]:
+    """STEP/IGES as Netgen's surface mesh of the B-rep: accurate and well
+    shaped, the input of fTetWild, but slow (minutes for detailed parts).
+    Same layout as read_cad: (surface, CAD face per triangle, solid per
+    triangle), one closed outward copy per solid; faces outside any solid
+    get the solid index len(solids). Face numbers are Netgen's own, not
+    read_cad's."""
     import netgen.occ as occ
     import netgen.meshing as ngm
     geo = occ.OCCGeometry(path)
-    if not geo.shape.solids and not geo.shape.faces:
+    n_solids = len(geo.shape.solids)
+    if not n_solids and not geo.shape.faces:
         raise ValueError(f"{path} contains no geometry")
     bb = geo.shape.bounding_box
     diag = float(np.linalg.norm(np.array(list(bb[1])) - np.array(list(bb[0]))))
@@ -193,7 +298,7 @@ def read_cad(path: str, curvature_safety: float = DEFAULT_CAD_CURVATURE_SAFETY
             s.append((fd.domout, True))
         sides[int(fi)] = s or [(0, False)]
 
-    blocks_v, blocks_f, blocks_id, offset = [], [], [], 0
+    blocks_v, blocks_f, blocks_id, blocks_solid, offset = [], [], [], [], 0
     domains = sorted({d for s in sides.values() for d, _ in s})
     for dom in domains:
         sel_f, sel_id = [], []
@@ -208,6 +313,8 @@ def read_cad(path: str, curvature_safety: float = DEFAULT_CAD_CURVATURE_SAFETY
         blocks_v.append(points[used])
         blocks_f.append(local.reshape(-1, 3) + offset)
         blocks_id.append(np.concatenate(sel_id))
+        # Netgen's domains are the solids in file order
+        blocks_solid.append(np.full(len(f), dom - 1 if dom > 0 else n_solids, dtype=np.int32))
         offset += len(used)
     return (Mesh(vertices=np.vstack(blocks_v), triangles=np.vstack(blocks_f)),
-            np.concatenate(blocks_id))
+            np.concatenate(blocks_id), np.concatenate(blocks_solid))

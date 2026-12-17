@@ -19,6 +19,7 @@
         <file alias="OpenMeshFileDialog.qml">../qml/OpenMeshFileDialog.qml</file>
         <file alias="ExportDialog.qml">../qml/ExportDialog.qml</file>
         <file alias="MeshingStatusPanel.qml">../qml/MeshingStatusPanel.qml</file>
+        <file alias="ClipPlanePanel.qml">../qml/ClipPlanePanel.qml</file>
         <file alias="ToolbarPage.qml">../qml/ToolbarPage.qml</file>
         <file alias="NumberSpin.qml">../qml/NumberSpin.qml</file>
         <file alias="Section.qml">../qml/Section.qml</file>

@@ -9,7 +9,7 @@ from pvp.fileio.formats import CAD_EXTS
 from pvp.meshing.FTetWildMesher import FTetWildMesher, MeshingCancelled
 from pvp.meshing.NetgenCadMesher import NetgenCadMesher
 from pvp.model.project import Project
-from pvp.services import multibody
+from pvp.services import cad_input, multibody
 from pvp.services.sizing import MIN_GROWTH, SizingPoint
 
 # Default size of a new local-size point, relative to the global edge length
@@ -35,9 +35,10 @@ class _MeshingWorker(QObject):
     def __init__(self, mesher, surface, bodies, params, mode, sizing_job=None, cad=None):
         """surface: the input surface; bodies: [(component label, its
         triangles)] that get meshed; mode: see services/multibody.py;
-        sizing_job: local sizes (_SizingJob) or None; cad: for a mesher on
-        the CAD geometry, (file name, file bytes, component per triangle,
-        CAD face per triangle)."""
+        sizing_job: local sizes (_SizingJob) or None; cad: STEP/IGES input,
+        (file name, file bytes, component per triangle, CAD face per
+        triangle): a CAD mesher meshes the file, a surface mesher a fine
+        surface mesh of it (services/cad_input.py)."""
         super().__init__()
         self.__cad = cad
         self.__mesher = mesher
@@ -87,6 +88,16 @@ class _MeshingWorker(QObject):
                 self.finished.emit(True, self.__mesh_cad())
                 return
             field = self.__sizing_field()
+            if self.__cad is not None:
+                name, data, components, cad_faces = self.__cad
+                self.finished.emit(True, cad_input.mesh_fine(
+                    self.__mesher, name, data, self.__surface.vertices,
+                    self.__surface.triangles, components, cad_faces, self.__bodies,
+                    self.__params, self.__mode,
+                    self.__params.get(cad_input.ACCURACY.name, cad_input.ACCURACY.default),
+                    progress=self.progress.emit, cancelled=lambda: self.cancel_requested,
+                    sizing=field))
+                return
             result = multibody.mesh_bodies(
                 self.__mesher, self.__surface.vertices, self.__surface.triangles,
                 self.__bodies, self.__params, self.__mode,
@@ -358,6 +369,9 @@ class MeshingCtrl(QObject):
         # Prefill with the parameters of the last run on this geometry (also
         # restored from a project file), else the mesher's defaults.
         last = project.mesher_params if project.mesher_name == mesher_name else {}
+        specs = m.param_schema(bbox_diag or None)
+        if not getattr(m, "needs_cad", False) and self.__has_cad():
+            specs = specs + [cad_input.ACCURACY]     # fine surface of the STEP/IGES input
         return [{
             "name":    p.name,
             "label":   p.label,
@@ -367,7 +381,7 @@ class MeshingCtrl(QObject):
             "step":    p.step,
             "relative": p.relative_steps,
             "tooltip": p.tooltip,
-        } for p in m.param_schema(bbox_diag or None)]
+        } for p in specs]
 
     @Property('QVariantList', notify=schemaChanged)
     def presets(self) -> list:
@@ -409,12 +423,13 @@ class MeshingCtrl(QObject):
             mode = multibody.CONFORMING
 
         cad = None
-        if getattr(m, "needs_cad", False):
-            if not self.__has_cad():
-                print("Meshing: no CAD geometry for this input")
-                return False
+        if self.__has_cad():
             cad = (project.source_name, project.source_bytes,
                    project.surface_components.copy(), project.surface_cad_faces.copy())
+        if getattr(m, "needs_cad", False):
+            if cad is None:
+                print("Meshing: no CAD geometry for this input")
+                return False
             sizing_job = None
             if project.sizing_points:
                 sizing_job = _SizingJob([SizingPoint(p.position.copy(), p.size)
@@ -430,6 +445,11 @@ class MeshingCtrl(QObject):
         project.mesh_mode = mode
         self.__meshed_surface = surface
 
+        # a cancel of the previous job must not abort this one; only now, so
+        # that one clicked while this job starts up is not lost
+        for other in self.__meshers.values():
+            if hasattr(other, "reset_cancel"):
+                other.reset_cancel()
         self.__thread = QThread()
         self.__worker = _MeshingWorker(m, surface, bodies, param_dict, mode, sizing_job, cad)
         self.__worker.backgroundBuilt.connect(self.__on_background_built)
@@ -486,15 +506,15 @@ class MeshingCtrl(QObject):
 
     @Slot(result=bool)
     def cancelMesher(self) -> bool:
-        """Cooperative cancel of the currently running mesher. Signals the
-        underlying FTetWildWrapper to raise Cancelled at its next progress
-        tick; the worker's exception path then drives the normal cleanup
-        via the finished signal.
+        """Cooperative cancel of the currently running mesher: the mesher
+        raises MeshingCancelled at its next checkpoint and the worker's
+        exception path drives the normal cleanup via the finished signal.
 
-        Response time is bounded by one optimizer iteration (seconds), or
-        one stage boundary when the current stage doesn't call back. Older
-        implementations used QThread.terminate(), which crashed the process
-        when it fired while fTetWild / TBB held locks.
+        fTetWild checks between single collapses/splits/swaps/insertions, so
+        it stops within a fraction of a second (the Delaunay step and the
+        final inside/outside filter run uninterrupted); Netgen only between
+        its runs. Older implementations used QThread.terminate(), which
+        crashed the process when it fired while fTetWild / TBB held locks.
         """
         if self.__thread is None:
             return False

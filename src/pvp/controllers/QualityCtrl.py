@@ -22,6 +22,7 @@ class QualityCtrl(QObject):
     measureChanged = Signal()
     colorChanged = Signal()
     summaryChanged = Signal()              # summary / histogram (metrics or measure)
+    worstOpacityChanged = Signal()
     __computed = Signal(object, object)    # worker -> GUI thread: volume, metrics
 
     def __init__(self, project: Project, preproc_ctrl, scene_ctrl=None):
@@ -34,6 +35,9 @@ class QualityCtrl(QObject):
         self.__computing = False
         self.__measure = "min_dihedral"
         self.__color = False
+        self.__showing_worst = False
+        # mesh opacity while the worst tets are shown, so the inner ones are seen
+        self.__worst_opacity = 0.15
         self.__computed.connect(self.__on_computed, Qt.QueuedConnection)
         self.metricsChanged.connect(self.summaryChanged)
         self.measureChanged.connect(self.summaryChanged)
@@ -103,6 +107,21 @@ class QualityCtrl(QObject):
     # Color the tets by the current measure instead of the plain volume color
     colorByQuality = Property(bool, __get_color, __set_color, notify=colorChanged)
 
+    def __get_worst_opacity(self) -> float:
+        return self.__worst_opacity
+
+    def __set_worst_opacity(self, value: float):
+        value = min(max(float(value), 0.0), 1.0)
+        if value != self.__worst_opacity:
+            self.__worst_opacity = value
+            if self.__showing_worst and self.__scene_ctrl is not None:
+                self.__scene_ctrl.set_volume_opacity(value)
+            self.worstOpacityChanged.emit()
+
+    # Opacity of the mesh around the highlighted worst tets (0 = hidden)
+    worstOpacity = Property(float, __get_worst_opacity, __set_worst_opacity,
+                            notify=worstOpacityChanged)
+
     @Slot()
     def showWorst(self):
         """Highlight the worst tets of the current measure and move the clip
@@ -113,11 +132,15 @@ class QualityCtrl(QObject):
         order = quality.worst_order(self.__measure, self.__metrics[self.__measure])
         worst = np.asarray(v.tetrahedra)[order[:_WORST_COUNT]]
         self.__scene_ctrl.show_worst_tets(np.asarray(v.vertices), worst)
+        self.__showing_worst = True
+        self.__scene_ctrl.set_volume_opacity(self.__worst_opacity)
 
     @Slot()
     def clearWorst(self):
+        self.__showing_worst = False
         if self.__scene_ctrl is not None:
             self.__scene_ctrl.remove_role("worst_tets")
+            self.__scene_ctrl.set_volume_opacity(1.0)
 
     # --- internals ---------------------------------------------------------------
 

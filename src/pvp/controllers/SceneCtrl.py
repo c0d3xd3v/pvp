@@ -1,6 +1,6 @@
 import numpy as np
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Signal, Slot
 from PySide6.QtCore import QObject
 
 from pvp.visualization.vtk import vtklib as vtk
@@ -39,6 +39,9 @@ class SceneCtrl(QObject):
     to the render thread.
     """
 
+    # GUI thread; QML shows the clip-plane overlay panel while this is on
+    clippingEnabledChanged = Signal(bool)
+
     def __init__(self, partitions: Partitions):
         super().__init__()
         self.__vtkitem = None
@@ -52,10 +55,12 @@ class SceneCtrl(QObject):
         self.__wireframe = False
         self.__show_volume = False     # Meshing tab: the tet mesh instead of the input surface
         self.__quality_colored = False # tets colored by element quality (QualityCtrl)
+        self.__volume_opacity = 1.0    # tets + their boundary; < 1 while showing the worst tets
         self.__partitions = partitions
         self._render_queue = RenderQueue()
         self.__volume_face_map = None  # input triangle per volume boundary triangle
         self.__unmeshed_faces = np.zeros(0, dtype=np.int64)   # drawn translucent, not meshed
+        self.__show_unmeshed = False   # Input Data tab only; elsewhere they are just gone
         # hover events are on while a partition is current (region preview)
         # or on the Input Data tab (component preview)
         self.__hover_partition = False
@@ -365,7 +370,8 @@ class SceneCtrl(QObject):
     @on_render_thread
     def set_unmeshed_faces(self, face_ids):
         """Surface triangles of components that are not meshed: not drawn by
-        the surface actor but as a translucent grey overlay instead."""
+        the surface actor but as a translucent grey overlay instead, and only
+        while show_unmeshed is on."""
         self.__unmeshed_faces = np.asarray(face_ids, dtype=np.int64)
         self.__apply_unmeshed()
 
@@ -388,6 +394,15 @@ class SceneCtrl(QObject):
             self.__add_role_actor("unmeshed", overlay, color=(0.6, 0.6, 0.6),
                                   opacity=0.25, wireframe=False)
             self.__role_actors["unmeshed"].SetPickable(False)
+            self.__role_actors["unmeshed"].SetVisibility(self.__show_unmeshed)
+
+    @on_render_thread
+    def show_unmeshed(self, show: bool):
+        """Draw the unmeshed components' translucent overlay (Input Data tab,
+        where they can be clicked back on); otherwise they are not drawn at all."""
+        self.__show_unmeshed = bool(show)
+        if "unmeshed" in self.__role_actors:
+            self.__role_actors["unmeshed"].SetVisibility(self.__show_unmeshed)
 
     def __apply_visibility(self):
         """Either the input surface or, when requested and present, the volume
@@ -397,11 +412,25 @@ class SceneCtrl(QObject):
         for role in ("volume", "volume_surface", "worst_tets"):
             if role in self.__role_actors:
                 self.__role_actors[role].SetVisibility(show_volume)
+        hidden = self.__volume_opacity <= 0.0
+        for role in ("volume", "volume_surface"):
+            actor = self.__role_actors.get(role)
+            if actor is not None:
+                actor.GetProperty().SetOpacity(self.__volume_opacity)
+                if hidden:
+                    actor.SetVisibility(False)
         if self.__quality_colored and "volume_surface" in self.__role_actors:
             self.__role_actors["volume_surface"].SetVisibility(False)
         if self.__actor is not None:
             self.__actor.SetVisibility(not show_volume)
             self.__actor.preview_actor.SetVisibility(not show_volume)
+
+    @on_render_thread
+    def set_volume_opacity(self, opacity: float):
+        """Opacity of the tets and their boundary (0 = hidden), so the
+        highlighted worst tets inside can be seen."""
+        self.__volume_opacity = min(max(float(opacity), 0.0), 1.0)
+        self.__apply_visibility()
 
     @Slot(bool)
     @on_render_thread
@@ -409,12 +438,17 @@ class SceneCtrl(QObject):
         self.__show_volume = bool(show)
         self.__apply_visibility()
 
-    @on_render_thread
     def reset_view_toggles(self):
         """Fresh file = fresh view: wireframe off, clipping off. QML recreates
         the rendering-controls Switches on every file load, so we have to
         match their default state here or the two drift apart."""
+        self.__reset_view_toggles()
+        self.clippingEnabledChanged.emit(False)
+
+    @on_render_thread
+    def __reset_view_toggles(self):
         self.__wireframe = False
+        self.__volume_opacity = 1.0
         if self.__clip.enabled:
             self.__clip.set_enabled(False)
 
@@ -510,8 +544,12 @@ class SceneCtrl(QObject):
             self.__result_actor.GetMapper().RemoveAllClippingPlanes()
 
     @Slot(bool)
-    @on_render_thread
     def setClippingEnabled(self, enabled: bool):
+        self.__set_clipping_enabled(enabled)
+        self.clippingEnabledChanged.emit(bool(enabled))
+
+    @on_render_thread
+    def __set_clipping_enabled(self, enabled: bool):
         self.__clip.set_enabled(enabled)
         if enabled:
             self.__apply_clip_planes()

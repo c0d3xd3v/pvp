@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from pvp.fileio import project_h5
-from pvp.fileio.readers import DEFAULT_CAD_CURVATURE_SAFETY, read_cad, read_surface, read_volume
+from pvp.fileio.readers import read_cad, read_surface, read_volume
 from pvp.model.mesh import Mesh
 from pvp.model.project import Project
 from pvp.services import multibody
@@ -40,13 +40,14 @@ def read_surface_project(path: str, scale: float = 1.0) -> Project:
     return project
 
 
-def read_cad_project(path: str, curvature_safety: float = DEFAULT_CAD_CURVATURE_SAFETY
-                     ) -> Project:
+def read_cad_project(path: str) -> Project:
     """STEP/IGES as a new project: the tessellated B-rep (mm), each solid a
-    body, the CAD face of every triangle kept."""
+    body (component label = solid index in the file), the CAD face of every
+    triangle kept."""
     project = Project()
-    surface, cad_faces = read_cad(path, curvature_safety)
-    project.start(Path(path).name, surface, source_path=path, cad_faces=cad_faces)
+    surface, cad_faces, solids = read_cad(path)
+    project.start(Path(path).name, surface, source_path=path, cad_faces=cad_faces,
+                  components=solids)
     return project
 
 

@@ -224,6 +224,15 @@ def test_controller_offers_and_runs_netgen_for_cad(qapp, box_and_cylinder):
         qapp.processEvents()
         time.sleep(0.02)
     assert done == [True]
+    # the thread's quit() is a separate queued call: a QThread still running
+    # at interpreter exit aborts the process ("Destroyed while thread is
+    # still running")
+    from PySide6.QtCore import QCoreApplication, QEvent
+    while ctrl.running and time.monotonic() - t0 < 120:
+        qapp.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        time.sleep(0.02)
+    assert not ctrl.running
     assert project.volume is not None and len(project.volume.tetrahedra) > 0
     assert project.mesher_name == "Netgen (CAD)"
     assert ctrl.runSummary.startswith("Netgen:")

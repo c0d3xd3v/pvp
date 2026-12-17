@@ -64,6 +64,12 @@ def _check_step():
     import numpy as np
     import netgen.occ as occ
     from pvp.fileio.readers import read_cad
+    from pvp.meshing import netgen_stop
+    import netgen.libngpy                 # noqa: F401  netgen_stop looks for its nglib
+    # Cancel of Netgen meshing goes through nglib's exported flag; the
+    # library's name and folder differ per platform/bundle
+    if not netgen_stop.set_terminate(False):
+        raise RuntimeError("Netgen's terminate flag (nglib) not found: cancel would not work")
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "box.step")
         occ.Box((0, 0, 0), (10, 20, 30)).WriteStep(path)

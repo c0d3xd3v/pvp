@@ -236,3 +236,45 @@ def test_controller_offers_and_runs_netgen_for_cad(qapp, box_and_cylinder):
     pre.sessionChanged.emit()
     assert ctrl.meshers == ["FloatTetwild"] and ctrl.mesher == "FloatTetwild"
     assert "cad_curvature_safety" not in [p["name"] for p in ctrl.schema]
+
+
+def test_terminate_stops_a_running_netgen_mesh(tmp_path):
+    # Netgen's terminate flag (set by MeshingCtrl.cancelMesher) ends a long
+    # CAD surface mesh within a fraction of a second; cleared again, the next
+    # mesh runs normally.
+    import threading
+    import time
+    from pvp.fileio.readers import read_cad_fine
+    from pvp.meshing import netgen_stop
+    shape = occ.Box((0, 0, 0), (100, 100, 20))
+    for i in range(6):
+        for j in range(6):
+            shape = shape - occ.Cylinder(occ.Pnt(8 + i * 16, 8 + j * 16, -1), occ.Z, r=3, h=30)
+    path = tmp_path / "plate.step"
+    shape.WriteStep(str(path))
+
+    assert netgen_stop.set_terminate(False)
+    out = {}
+
+    def run_fine():
+        try:
+            read_cad_fine(str(path), 12.0)      # minutes when not stopped
+            out["r"] = "finished"
+        except Exception:
+            out["r"] = "stopped"
+        out["t"] = time.monotonic()
+
+    th = threading.Thread(target=run_fine)
+    th.start()
+    time.sleep(0.5)
+    t0 = time.monotonic()
+    netgen_stop.set_terminate(True)
+    th.join(30)
+    netgen_stop.set_terminate(False)
+    assert not th.is_alive()
+    assert out["t"] - t0 < 2.0
+
+    small = tmp_path / "box.step"
+    occ.Box((0, 0, 0), (10, 10, 10)).WriteStep(str(small))
+    surface, faces, solids = read_cad_fine(str(small), 2.0)
+    assert len(surface.triangles) > 0

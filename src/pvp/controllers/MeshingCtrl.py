@@ -7,6 +7,7 @@ from PySide6.QtCore import Property, Slot, Signal, QObject, QThread
 from pvp.controllers.list_models import RowListModel
 from pvp.fileio.formats import CAD_EXTS
 from pvp.meshing.FTetWildMesher import FTetWildMesher, MeshingCancelled
+from pvp.meshing import netgen_stop
 from pvp.meshing.NetgenCadMesher import NetgenCadMesher
 from pvp.model.project import Project
 from pvp.services import cad_input, multibody
@@ -108,6 +109,12 @@ class _MeshingWorker(QObject):
             print("Meshing cancelled by user")
             self.finished.emit(False, None)
         except Exception as e:
+            if self.cancel_requested:
+                # a stopped Netgen run fails with its own error (e.g. no
+                # surface triangles); that is the cancel, not a failure
+                print(f"Meshing cancelled by user ({e})")
+                self.finished.emit(False, None)
+                return
             print(f"Meshing failed: {e}")
             traceback.print_exc()
             self.finished.emit(False, None)
@@ -450,6 +457,7 @@ class MeshingCtrl(QObject):
         for other in self.__meshers.values():
             if hasattr(other, "reset_cancel"):
                 other.reset_cancel()
+        netgen_stop.set_terminate(False)
         self.__thread = QThread()
         self.__worker = _MeshingWorker(m, surface, bodies, param_dict, mode, sizing_job, cad)
         self.__worker.backgroundBuilt.connect(self.__on_background_built)
@@ -479,6 +487,7 @@ class MeshingCtrl(QObject):
     @Slot(bool, object)
     def __on_worker_finished(self, success: bool, result):
         # Runs on GUI thread (worker.finished → auto-queued).
+        netgen_stop.set_terminate(False)   # a cancel must not stop later Netgen calls
         summary = ""
         if success and result is not None:
             m = self.__meshers.get(self.__mesher)
@@ -512,14 +521,18 @@ class MeshingCtrl(QObject):
 
         fTetWild checks between single collapses/splits/swaps/insertions, so
         it stops within a fraction of a second (the Delaunay step and the
-        final inside/outside filter run uninterrupted); Netgen only between
-        its runs. Older implementations used QThread.terminate(), which
-        crashed the process when it fired while fTetWild / TBB held locks.
+        final inside/outside filter run uninterrupted); Netgen through its
+        terminate flag (meshing/netgen_stop.py), as fast. Older
+        implementations used QThread.terminate(), which crashed the process
+        when it fired while fTetWild / TBB held locks.
         """
         if self.__thread is None:
             return False
         if self.__worker is not None:
             self.__worker.cancel_requested = True
+        # Netgen (CAD mesher, the CAD surface mesh before fTetWild, Netgen
+        # Steps) stops through its own flag
+        netgen_stop.set_terminate(True)
         for m in self.__meshers.values():
             # Each mesher ignores the request when it isn't the one running.
             try:

@@ -111,8 +111,9 @@ class NetgenCadMesher:
         self._cancel.clear()
 
     def request_cancel(self):
-        # Netgen can't be interrupted; the request is honoured between runs
-        # and the result of the running one is dropped
+        # The running Netgen call is stopped through its terminate flag
+        # (MeshingCtrl.cancelMesher, meshing/netgen_stop.py); this one ends
+        # the job before the next run
         self._cancel.set()
 
     @staticmethod

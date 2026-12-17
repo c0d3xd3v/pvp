@@ -44,12 +44,12 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(pybind11)
 
-# --- fTetWild via git submodule (../fTetWild) ---
+# --- fTetWild (../fTetWild, a git subtree of the fork c0d3xd3v/fTetWild) ---
 set(FTETWILD_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../fTetWild)
 set(FTETWILD_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/fTetWild)
 if(NOT EXISTS ${FTETWILD_SOURCE_DIR}/CMakeLists.txt)
     message(FATAL_ERROR
-        "fTetWild submodule not initialized. Run: git submodule update --init --recursive")
+        "fTetWild sources not found in ${FTETWILD_SOURCE_DIR}")
 endif()
 # FindGMP.cmake for fTetWild's find_package(GMP) on Windows
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)

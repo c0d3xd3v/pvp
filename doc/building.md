@@ -31,11 +31,8 @@ writing `.vol` files.
 ## Build
 
 ```bash
-git clone --recursive https://github.com/c0d3xd3v/pvp.git
+git clone https://github.com/c0d3xd3v/pvp.git
 cd pvp
-# if you cloned without --recursive:
-git submodule update --init --recursive
-
 pip install -e .
 ```
 
@@ -103,5 +100,19 @@ built.
 | `src/pvp/geometry/` | Face regions for selection, bounding box |
 | `src/pvp/resources/` | Qt resources: icons, colormaps (`resources.qrc`, also lists the QML files) |
 | `tests/` | pytest suite |
-| `external/fTetWild` | fTetWild (git submodule) |
+| `external/fTetWild` | fTetWild with pvp's patches (git subtree, see below) |
 | `external/floattetwild-wrapper` | pybind11 wrapper around fTetWild |
+
+## fTetWild
+
+`external/fTetWild` is fTetWild with pvp's own patches (progress and
+cancel callbacks, reproducible runs, stop criteria), kept in this
+repository as a git subtree with its full history. Change it like any
+other file. Fixes from upstream can be merged with:
+
+```bash
+git subtree pull --prefix=external/fTetWild https://github.com/wildmeshing/fTetWild master
+```
+
+The first build downloads fTetWild's third-party libraries (geogram,
+libigl, TBB, ...) into `external/fTetWild/3rdparty`, which git ignores.

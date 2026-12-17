@@ -55,7 +55,7 @@ The app also starts without the module, but then meshing is unavailable.
 
 ```bash
 ./run.sh              # or: PYTHONPATH=src python3 -m pvp
-./run.sh mesh.stl     # optionally load a mesh (.stl, .obj, .vol, .msh, .vtk) on start
+./run.sh mesh.stl     # optionally load a file (.stl, .obj, .step, .iges, .vol, .msh, .vtk, .pvp) on start
 ```
 
 QML files and icons are loaded from compiled Qt resources (`qrc:/`).
@@ -96,10 +96,10 @@ built.
 | `src/pvp/qml/` | User interface (Qt Quick) |
 | `src/pvp/visualization/vtk/` | VTK actors, `PartitionView` (shows the partitions), clip plane, mouse interaction |
 | `src/pvp/visualization/qtquick/` | `VTKItem`: VTK rendering inside Qt Quick |
-| `src/pvp/meshing/` | Mesher interface (`TetMesher.py`) and fTetWild implementation |
+| `src/pvp/meshing/` | Mesher interface (`TetMesher.py`), fTetWild and Netgen (CAD) meshers |
 | `src/pvp/fileio/` | `readers.py`, the writers, the project file; `formats.py` maps extensions and lists the export formats |
 | `src/pvp/model/` | Data model without Qt/VTK: `Project`, `Partitions` (boundary assignment + undo), `Mesh`/`ResultMesh` |
-| `src/pvp/services/` | Project operations without Qt: open/save, mesher result + boundary transfer, export |
+| `src/pvp/services/` | Project operations without Qt: open/save, mesher result + boundary transfer, multi-body meshing, local sizes, CAD input, element quality, export |
 | `src/pvp/geometry/` | Face regions for selection, bounding box |
 | `src/pvp/resources/` | Qt resources: icons, colormaps (`resources.qrc`, also lists the QML files) |
 | `tests/` | pytest suite |

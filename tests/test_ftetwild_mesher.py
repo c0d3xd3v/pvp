@@ -50,8 +50,11 @@ def test_touching_bodies_stay_apart(two_cube_surface, mode):
     for label in (0, 1):
         tets = T[regions == label]
         assert _volume(X, tets) == pytest.approx(1.0, rel=1e-3)
-        z = X[tets][:, :, 2]
-        assert (z.max() <= 1 + 1e-6) if label == 0 else (z.min() >= 1 - 1e-6)
+        nodes = np.unique(tets)
+        wrong = nodes[(X[nodes, 2] > 1 + 1e-6) if label == 0 else (X[nodes, 2] < 1 - 1e-6)]
+        assert len(wrong) == 0, (
+            f"body {label}: {len(wrong)} nodes on the wrong side of z=1, "
+            f"worst by {np.abs(X[wrong, 2] - 1).max():.3g}, at {X[wrong][:3].round(4).tolist()}")
 
     on_contact = np.abs(X[:, 2] - 1) < 1e-6
     used_by = [np.zeros(len(X), bool) for _ in (0, 1)]

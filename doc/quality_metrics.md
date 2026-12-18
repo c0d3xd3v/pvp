@@ -39,12 +39,14 @@ FEM, not hard limits; solver manuals and company guidelines differ.
 
 **Clicking a histogram bar** highlights the elements of that bar (in their
 quality colours while *Color by quality* is on, otherwise in teal: red
-always means poor) and frames them, the rest of the mesh turns translucent (the opacity is
-adjustable, down to hidden); Shift+click extends the selection to a range
-of bars, clicking the selected bar again clears it. With the clip plane on,
-the cut moves to the worst selected element. Click the bar at the bad end to
-check *where* the bad elements are: at a small feature of the geometry, at a thin wall, or at a
-place you care about.
+always means poor); the rest of the mesh turns translucent (the opacity is
+adjustable, down to hidden) and the camera stays where it is. Shift+click
+extends the selection to a range of bars, clicking the selected bar again
+clears it. With the clip plane on, the cut moves to the worst selected
+element. The element under the mouse pointer is outlined; double-click it
+to make it the centre of rotation. Click the bar at the bad end to check
+*where* the bad elements are: at a small feature of the geometry, at a thin
+wall, or at a place you care about.
 
 ## Min. dihedral angle
 

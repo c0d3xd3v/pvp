@@ -80,6 +80,7 @@ class SceneCtrl(QObject):
         self.__partitions = partitions
         self._render_queue = RenderQueue()
         self.__volume_face_map = None  # input triangle per volume boundary triangle
+        self.__highlight_V = self.__highlight_T = None   # highlighted tets, for hover/double-click
         self.__unmeshed_faces = np.zeros(0, dtype=np.int64)   # drawn translucent, not meshed
         self.__show_unmeshed = False   # Input Data tab only; elsewhere they are just gone
         # hover events are on while a partition is current (region preview)
@@ -126,6 +127,7 @@ class SceneCtrl(QObject):
         if self.__actor is not None:
             self.__renderer().RemoveActor(self.__actor.preview_actor)
         self.__role_actors.clear()
+        self.__drop_highlight_picking()
         self.__volume_ug = None
         self.__volume_clip_filter = None
 
@@ -283,12 +285,13 @@ class SceneCtrl(QObject):
 
     @on_render_thread
     def highlight_tets(self, vertices, tetrahedra, values=None, lo: float = 0.0,
-                       hi: float = 1.0, bad_is_low: bool = True, frame: bool = True):
-        """Draw these tets (worst first); with frame, frame them and, with the
-        clip plane on, move it so the first one sits right at the cut. With values (one
-        per tet) they get the red → green quality colors over [lo, hi],
-        otherwise the neutral highlight color, which is not on that scale.
-        No tets: remove the highlight."""
+                       hi: float = 1.0, bad_is_low: bool = True, move_clip: bool = True):
+        """Draw these tets (worst first); the camera stays. With move_clip and
+        the clip plane on, the cut moves so the first one sits right at it.
+        With values (one per tet) they get the red → green quality colors over
+        [lo, hi], otherwise the neutral highlight color, which is not on that
+        scale. Hovering one outlines it, double-clicking one makes it the
+        rotation center. No tets: remove the highlight."""
         V = np.asarray(vertices, dtype=np.float64)
         T = np.asarray(tetrahedra, dtype=np.int64).reshape(-1, 4)
         if len(T) == 0:
@@ -319,22 +322,44 @@ class SceneCtrl(QObject):
         # seen right at the cut
         mapper.RemoveAllClippingPlanes()
 
-        if not frame:
-            self.__apply_visibility()
-            return
-        P = V[T[0]]
-        center = P.mean(axis=0)
-        size = max(float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))), 1e-12)
-        if self.__clip.enabled:
+        self.__highlight_V, self.__highlight_T = V, T
+        if self.__vtkitem is not None:
+            self.__vtkitem.mouse_interactor.set_highlight(
+                mapper.GetInput(), self.__on_highlight_hover, self.__highlight_center)
+
+        if move_clip and self.__clip.enabled:
+            P = V[T[0]]
+            size = max(float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))), 1e-12)
             # whole-tet clipping keeps cells fully on the +normal side
             n = np.asarray(self.__clip.plane.GetNormal(), dtype=np.float64)
-            self.__clip.move_to(center - n * size)
-        # frame all of them, but at least ~8 sizes of the first one around it
-        used = V[np.unique(T)]
-        lo = np.minimum(used.min(axis=0), center - 8.0 * size)
-        hi = np.maximum(used.max(axis=0), center + 8.0 * size)
-        self.__renderer().ResetCamera(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
+            self.__clip.move_to(P.mean(axis=0) - n * size)
         self.__apply_visibility()
+
+    def __highlight_center(self, tet: int):
+        return self.__highlight_V[self.__highlight_T[tet]].mean(axis=0)
+
+    def __on_highlight_hover(self, tet: int):
+        """Render thread (from the interactor): outline the hovered tet."""
+        self.__remove_role_now("hover_tet")
+        if tet < 0 or self.__highlight_T is None or tet >= len(self.__highlight_T):
+            return
+        t = self.__highlight_T[tet]
+        faces = t[[[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]]
+        self.__add_role_actor("hover_tet", _triangle_polydata(self.__highlight_V, faces),
+                              color=(1.0, 1.0, 1.0), opacity=1.0, wireframe=False)
+        actor = self.__role_actors["hover_tet"]
+        actor.SetPickable(False)
+        prop = actor.GetProperty()
+        prop.EdgeVisibilityOn()
+        prop.SetEdgeColor(0.0, 0.0, 0.0)
+        prop.SetLineWidth(3.0)
+        mapper = actor.GetMapper()
+        mapper.RemoveAllClippingPlanes()
+        # drawn over the coincident faces of the highlight
+        mapper.SetResolveCoincidentTopologyToPolygonOffset()
+        mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-4.0, -4.0)
+        mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-4.0, -4.0)
+        actor.SetVisibility(self.__show_volume)
 
     def __update_volume_surface_colors(self):
         actor = self.__role_actors.get("volume_surface")
@@ -402,6 +427,15 @@ class SceneCtrl(QObject):
     def __remove_role_now(self, role: str):
         if role in self.__role_actors:
             self.__renderer().RemoveActor(self.__role_actors.pop(role))
+        if role == "highlight_tets":
+            self.__drop_highlight_picking()
+
+    def __drop_highlight_picking(self):
+        self.__highlight_V = self.__highlight_T = None
+        if self.__vtkitem is not None:
+            self.__vtkitem.mouse_interactor.set_highlight(None)
+        if "hover_tet" in self.__role_actors:
+            self.__renderer().RemoveActor(self.__role_actors.pop("hover_tet"))
 
     @on_render_thread
     def set_unmeshed_faces(self, face_ids):
@@ -445,7 +479,7 @@ class SceneCtrl(QObject):
         with its boundary surface."""
         volume = self.__role_actors.get("volume")
         show_volume = self.__show_volume and volume is not None
-        for role in ("volume", "volume_surface", "highlight_tets"):
+        for role in ("volume", "volume_surface", "highlight_tets", "hover_tet"):
             if role in self.__role_actors:
                 self.__role_actors[role].SetVisibility(show_volume)
         hidden = self.__volume_opacity <= 0.0
@@ -576,7 +610,7 @@ class SceneCtrl(QObject):
             if role == "volume" and self.__volume_clip_filter is not None:
                 # Whole-tet clipping via cell filter, not planar mapper clip
                 actor.GetMapper().SetInputConnection(self.__volume_clip_filter.GetOutputPort())
-            elif role != "highlight_tets":   # the highlight stays visible at the cut
+            elif role not in ("highlight_tets", "hover_tet"):   # the highlight stays visible at the cut
                 actor.GetMapper().AddClippingPlane(self.__clip.plane)
         if self.__result_actor:
             self.__result_actor.GetMapper().AddClippingPlane(self.__clip.plane)

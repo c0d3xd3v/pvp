@@ -118,7 +118,7 @@ class QualityCtrl(QObject):
             self.__color = on
             self.__apply_coloring()
             if self.__sel[0] >= 0:   # the highlight follows: quality colors or neutral
-                self.__select(*self.__sel, frame=False)
+                self.__select(*self.__sel, move_clip=False)
             self.colorChanged.emit()
 
     # Color the tets by the current measure instead of the plain volume color
@@ -187,9 +187,9 @@ class QualityCtrl(QObject):
         b = quality.bin_index(self.__measure, values, _BINS)[order]
         return order[(b >= self.__sel[0]) & (b <= self.__sel[1])]
 
-    def __select(self, first: int, last: int, frame: bool = True):
-        """Draw the tets of bins first..last and frame them, worst first (the
-        clip plane moves to the worst one). In their quality colors while the
+    def __select(self, first: int, last: int, move_clip: bool = True):
+        """Draw the tets of bins first..last, worst first; the camera stays
+        (the clip plane, when on, moves to the worst one). In their quality colors while the
         mesh is colored by quality, else in the neutral highlight color: red
         means poor and must not mean "selected"."""
         self.__sel = (first, last)
@@ -204,7 +204,7 @@ class QualityCtrl(QObject):
                 kw = dict(values=np.asarray(self.__metrics[self.__measure])[ids], lo=lo, hi=hi,
                           bad_is_low=spec["worst"] == "asc")
             self.__scene_ctrl.highlight_tets(np.asarray(v.vertices),
-                                             np.asarray(v.tetrahedra)[ids], frame=frame, **kw)
+                                             np.asarray(v.tetrahedra)[ids], move_clip=move_clip, **kw)
             self.__scene_ctrl.set_volume_opacity(self.__highlight_opacity if len(ids) else 1.0)
         self.selectionChanged.emit()
 

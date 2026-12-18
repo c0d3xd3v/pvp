@@ -24,6 +24,13 @@ class VTKMouseInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         self.__hover_enabled = False          # on only while a partition is current
         self.__last_hovered_cell = -1
         self.__press_pos = None               # left press position while it may still become a click
+        # highlighted tets (histogram selection): 4 triangles per tet; hover
+        # reports the tet under the cursor, double-click centers on it
+        self.__highlight_polydata = None
+        self.__highlight_locator = None
+        self.__on_highlight_hover = None      # callable(tet index or -1)
+        self.__highlight_center = None        # callable(tet index) -> xyz
+        self.__last_hovered_tet = -1
         self.AddObserver('LeftButtonPressEvent', self.left_button_press_event)
         self.AddObserver('LeftButtonReleaseEvent', self.left_button_release_event)
         self.AddObserver('RightButtonPressEvent', self.right_button_press_event)
@@ -37,6 +44,42 @@ class VTKMouseInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         self.__hover_enabled = enabled
         if not enabled:
             self.__emit_hover(-1)
+
+    def set_highlight(self, polydata=None, on_hover=None, center_of=None):
+        """Triangles of the highlighted tets (4 per tet, in tet order) or
+        None. on_hover(tet) is called when the tet under the cursor changes
+        (-1: none); a double-click on one moves the focal point to
+        center_of(tet)."""
+        if self.__last_hovered_tet != -1 and self.__on_highlight_hover is not None:
+            self.__on_highlight_hover(-1)
+        self.__last_hovered_tet = -1
+        self.__highlight_polydata = polydata
+        self.__on_highlight_hover = on_hover
+        self.__highlight_center = center_of
+        self.__highlight_locator = None
+        if polydata is not None:
+            self.__highlight_locator = vtk.vtkCellLocator()
+            self.__highlight_locator.SetDataSet(polydata)
+            self.__highlight_locator.BuildLocator()
+
+    def __highlight_tet_under_cursor(self) -> int:
+        """Highlighted tet nearest to the camera under the cursor, or -1."""
+        renderer = self.GetDefaultRenderer()
+        if self.__highlight_locator is None or renderer is None:
+            return -1
+        x, y = self.GetInteractor().GetEventPosition()
+        near, far = (self.__display_to_world(renderer, x, y, z) for z in (0.0, 1.0))
+        t, sub, cell = vtk.reference(0.0), vtk.reference(0), vtk.reference(-1)
+        if not self.__highlight_locator.IntersectWithLine(near, far, 0.0, t, [0.0] * 3,
+                                                          [0.0] * 3, sub, cell):
+            return -1
+        return int(cell) // 4
+
+    def __emit_tet_hover(self, tet: int):
+        if tet == self.__last_hovered_tet or self.__on_highlight_hover is None:
+            return
+        self.__last_hovered_tet = tet
+        self.__on_highlight_hover(tet)
 
     def set_pixel_ratio(self, ratio):
         self.__pixel_ratio = ratio
@@ -69,7 +112,11 @@ class VTKMouseInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         self.__emit_hover(-1)   # no stale overlay during a camera drag
         self.__press_pos = None
         if self.GetInteractor().GetRepeatCount() > 0:
-            self.center_on_picked_point()
+            tet = self.__highlight_tet_under_cursor()
+            if tet >= 0 and self.__highlight_center is not None:
+                self.center_on(self.__highlight_center(tet))
+            else:
+                self.center_on_picked_point()
             return      # no face selection, no rotation start for a double-click
         self.__press_pos = self.GetInteractor().GetEventPosition()
         if self.point_mode and not self.clip_mode:
@@ -115,6 +162,9 @@ class VTKMouseInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         # A Python observer on the style replaces VTK's built-in handler
         # instead of adding to it: without this the trackball stops rotating.
         self.OnMouseMove()
+        if self.__highlight_locator is not None:
+            busy = self.point_mode or self.GetState() != 0   # placing points / dragging
+            self.__emit_tet_hover(-1 if busy else self.__highlight_tet_under_cursor())
         if not self.__hover_enabled:
             return
         if self.clip_mode or self.point_mode:   # no region preview while placing points
@@ -155,6 +205,7 @@ class VTKMouseInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
     def leave_event(self, obj, event):
         self.OnLeave()
         self.__emit_hover(-1)
+        self.__emit_tet_hover(-1)
 
     def __emit_hover(self, cell_id: int):
         if cell_id == self.__last_hovered_cell:
@@ -173,7 +224,15 @@ class VTKMouseInteractorStyle(vtk.vtkInteractorStyleTrackballCamera):
         picker.SetTolerance(0.005)
         if not picker.Pick(pos[0], pos[1], 0, renderer):
             return
-        target = picker.GetPickPosition()
+        self.center_on(picker.GetPickPosition())
+
+    def center_on(self, target):
+        """Make target the focal point (rotation center); view direction and
+        distance stay."""
+        renderer = self.GetDefaultRenderer() or self.GetCurrentRenderer()
+        if renderer is None:
+            return
+        target = [float(v) for v in target]
         cam = renderer.GetActiveCamera()
         fp, cp = cam.GetFocalPoint(), cam.GetPosition()
         delta = [t - f for t, f in zip(target, fp)]

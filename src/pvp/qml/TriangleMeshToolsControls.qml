@@ -708,10 +708,12 @@ Item {
                                         opacity: bin.anySelected && !bin.selected ? 0.35 : 1
                                     }
                                     HoverHandler { id: binHover; cursorShape: Qt.PointingHandCursor }
-                                    // click: show this bin's tets (again: clear), Shift: extend to a range
-                                    TapHandler {
-                                        onTapped: (point) => QualityCtrl.clickBin(
-                                            bin.index, (point.modifiers & Qt.ShiftModifier) !== 0)
+                                    // click: show this bin's tets (again: clear), Shift: extend to a range.
+                                    // A MouseArea, not a TapHandler: its eventPoint carries no modifiers.
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: (mouse) => QualityCtrl.clickBin(
+                                            bin.index, (mouse.modifiers & Qt.ShiftModifier) !== 0)
                                     }
                                     ToolTip.visible: binHover.hovered
                                     ToolTip.text: modelData.lo.toFixed(2) + " … " + modelData.hi.toFixed(2)

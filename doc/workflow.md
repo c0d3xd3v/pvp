@@ -82,7 +82,8 @@ colour bar at the right edge that marks the poor limit and where this
 mesh's min and max lie. Clicking a histogram bar highlights its tets (in their quality colours, or
 teal without *Color by quality*) and makes the rest of the mesh
 translucent; Shift+click selects a range of bars, and the line below the
-histogram shows the selected range, its tet count and share. What each metric means is explained in
+histogram shows the selected range, its tet count and share. Hovering a
+highlighted tet outlines it; double-clicking it centres the view on it. What each metric means is explained in
 [quality_metrics.md](quality_metrics.md).
 
 ## 5. Export
